@@ -1,0 +1,66 @@
+import React from 'react';
+import { Bot, User, ShieldCheck } from 'lucide-react';
+
+export const MessageBubble = ({ message }) => {
+    const isCustomer = message.sender === 'customer';
+    const isAgent = message.sender === 'agent';
+
+    return (
+        <div className={`flex items-end gap-2.5 mb-4 ${isCustomer ? 'justify-end' : 'justify-start'}`}>
+            {/* Bot / Agent Avatar */}
+            {!isCustomer && (
+                <div className={`w-6 h-6 rounded flex items-center justify-center shrink-0 border ${
+                    isAgent 
+                        ? 'bg-agent-blue text-white border-agent-blue' 
+                        : 'bg-paper text-ink border-slate-border'
+                }`}>
+                    {isAgent ? <ShieldCheck className="w-3.5 h-3.5" /> : <Bot className="w-3.5 h-3.5" />}
+                </div>
+            )}
+
+            {/* Bubble */}
+            <div className={`max-w-sm md:max-w-md rounded-md px-4 py-3 text-sm leading-relaxed border ${
+                isCustomer
+                    ? 'bg-ink text-white border-ink'
+                    : isAgent
+                        ? 'bg-agent-blue-light border-agent-blue-border text-ink'
+                        : 'bg-surface border-slate-border text-ink'
+            }`}>
+                {/* Sender identifier */}
+                {!isCustomer && (
+                    <div className={`text-xs font-medium mb-1 ${isAgent ? 'text-agent-blue' : 'text-slate'}`}>
+                        {isAgent ? 'Support Agent' : 'Claims Assistant'}
+                    </div>
+                )}
+
+                {/* Text */}
+                <p className="whitespace-pre-wrap">{message.text}</p>
+
+                {/* Inline Image Preview */}
+                {message.imageUrl && (
+                    <div className="mt-2.5 rounded-md overflow-hidden border border-slate-border">
+                        <img
+                            src={message.imageUrl}
+                            alt="Uploaded defect evidence"
+                            className="max-h-56 w-full object-cover"
+                        />
+                    </div>
+                )}
+
+                {/* Timestamp */}
+                <div className={`text-[11px] font-mono mt-1.5 text-right ${isCustomer ? 'text-white/60' : 'text-slate'}`}>
+                    {message.timestamp
+                        ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        : 'Just now'}
+                </div>
+            </div>
+
+            {/* Customer Avatar */}
+            {isCustomer && (
+                <div className="w-6 h-6 rounded bg-paper border border-slate-border text-slate flex items-center justify-center shrink-0">
+                    <User className="w-3.5 h-3.5" />
+                </div>
+            )}
+        </div>
+    );
+};

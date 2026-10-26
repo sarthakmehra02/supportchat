@@ -1,0 +1,7 @@
+case_id,image_path,expected_product,expected_sku,defect_description,days_since_delivery,customer_id,claimed_amount,ground_truth_decision,expected_reason_code
+TC01,seed/product_images/ELEC-SONY-XM5/front_1.jpg,Sony WH-1000XM5 Wireless Headphones,ELEC-SONY-XM5,Hairline crack on headband hinge,10,cust_rahul_01,29990.0,IN_REVIEW,DEFECT_SEVERITY_UNKNOWN
+TC02,seed/product_images/HOME-PHIL-AF/front_1.jpg,Philips Digital Air Fryer HD9252/90,HOME-PHIL-AF,Heating coil stopped working,45,cust_priya_02,7999.0,AUTO_REJECT,OUTSIDE_REFUND_WINDOW
+TC03,seed/product_images/ELEC-APPLE-W9/front_1.jpg,Sony WH-1000XM5 Wireless Headphones,ELEC-SONY-XM5,Cracked screen,5,cust_rahul_01,29990.0,IN_REVIEW,PRODUCT_MISMATCH
+TC04,seed/product_images/ELEC-JBL-FLIP6/front_1.jpg,JBL Flip 6 Portable Bluetooth Speaker,ELEC-JBL-FLIP6,Charging port connector loose,12,cust_vikram_03,9999.0,IN_REVIEW,REPEAT_CLAIM_ABUSE_RULE
+TC05,seed/product_images/FOOD-CAD-DMILK/front_1.jpg,Cadbury Dairy Milk Silk Chocolate Bar,FOOD-CAD-DMILK,Bought by mistake changed mind,4,cust_rahul_01,175.0,AUTO_REJECT,INELIGIBLE_DEFECT_REASON
+TC06,seed/product_images/HLTH-ON-WHEY5/front_1.jpg,Optimum Nutrition Gold Standard 100% Whey Protein 5 lbs,HLTH-ON-WHEY5,Seal broken powder leaking inside packaging,8,cust_rahul_01,7499.0,AUTO_APPROVE,ALL_LAYERS_VERIFIED_CLEAN

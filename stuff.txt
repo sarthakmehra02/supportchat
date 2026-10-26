@@ -1,0 +1,5 @@
+okay so these are the keys , also make one env file , like i want frontend for frontend(most likely vercel deployment) the backend and each should have theiw own env
+also i want that for SIGHTENGINE , we are going free so we would be doing multiple user and api calls so i want you to do like user2 , secret 2 user 3 secret 3 kinda stuff and use round robin or something etc
+also these are supabase keys 
+this is the mcp key so use that  "serverUrl": "https://mcp.supabase.com/mcp?project_ref=vrjtweozeehadxfigdzh&features=docs%2Caccount%2Cdatabase%2Cdebugging%2Cdevelopment%2Cfunctions%2Cbranching
+//pass is Sarthak@045

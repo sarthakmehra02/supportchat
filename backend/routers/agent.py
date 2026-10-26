@@ -1,0 +1,365 @@
+import os
+import datetime
+from fastapi import APIRouter, HTTPException, Query, status
+from typing import Optional, List, Dict, Any
+from backend.models.claim import ClaimResponse, ClaimResolveRequest, ClaimLockRequest
+from backend.db.supabase_client import db_manager
+from backend.services.redis_service import session_store
+from scripts.seed import PRODUCTS_CATALOG
+
+router = APIRouter(prefix="/api/agent", tags=["Agent Portal"])
+
+# In-memory lock registry: claim_id -> { "agent_id": str, "agent_name": str, "locked_at": datetime }
+CLAIM_LOCKS: Dict[str, Dict[str, Any]] = {}
+LOCK_TTL_SECONDS = 900  # 15 minutes lock lease
+
+def is_lock_active(lock_info: Dict[str, Any], ttl_seconds: Optional[int] = None) -> bool:
+    """Checks if a lock lease is still valid."""
+    if not lock_info or "locked_at" not in lock_info:
+        return False
+    locked_at = lock_info["locked_at"]
+    if isinstance(locked_at, str):
+        try:
+            locked_at = datetime.datetime.fromisoformat(locked_at)
+        except Exception:
+            return False
+    if locked_at.tzinfo is None:
+        locked_at = locked_at.replace(tzinfo=datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    effective_ttl = ttl_seconds if ttl_seconds is not None else LOCK_TTL_SECONDS
+    return (now - locked_at).total_seconds() < effective_ttl
+
+@router.get("/claims", response_model=List[ClaimResponse])
+def get_agent_claims(
+    status_filter: Optional[str] = Query("flagged", alias="status", description="Filter claims queue"),
+    current_agent_id: Optional[str] = Query(None, description="Agent ID for my_cases tab")
+):
+    """
+    Returns claims matching queue tabs:
+    - unassigned: in_review/flagged without active agent assignment
+    - my_cases: claims assigned to current_agent_id
+    - awaiting_customer: claims awaiting customer input
+    - resolved: approved or rejected claims
+    - flagged / in_review: all claims flagged for review
+    - all: all claims
+    """
+    all_claims = db_manager.get_all_claims(status="all")
+
+    # Ensure any active escalated sessions in memory are present in queue
+    existing_claim_ids = {c["id"] for c in all_claims}
+    for sess_id, sess_data in list(session_store.memory_store.items()):
+        if sess_data.get("mode") == "human" or sess_data.get("current_state") == "ESCALATED":
+            cid = sess_data.get("claim_id")
+            if not cid or cid not in existing_claim_ids:
+                order_id = sess_data.get("order_id", "ORD-UNKNOWN")
+                order_rec = db_manager.get_order(order_id) if order_id else None
+                new_claim = db_manager.create_claim({
+                    "id": cid or f"clm_{sess_id[-8:]}",
+                    "customer_id": sess_data.get("customer_id", "cust_100"),
+                    "customer_email": sess_data.get("customer_email", "customer@example.com"),
+                    "product_name": sess_data.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item"),
+                    "order_id": order_id,
+                    "defect_description": sess_data.get("defect_description") or "Customer requested live specialist handover.",
+                    "image_url": sess_data.get("image_url") or "/seed/product_images/DEFAULT/front_1.jpg",
+                    "fraud_score": 15,
+                    "fraud_flags": ["Customer requested live human support handover"],
+                    "status": "flagged",
+                    "resolution": "Transferred to live agent specialist.",
+                    "refund_amount": float(sess_data.get("order_amount") or (order_rec.get("amount") if order_rec else 0.0)),
+                    "session_id": sess_id,
+                    "messages": sess_data.get("messages", []),
+                    "handover_brief": sess_data.get("handover_brief")
+                })
+                sess_data["claim_id"] = new_claim["id"]
+                all_claims.insert(0, new_claim)
+                existing_claim_ids.add(new_claim["id"])
+
+    # Clean expired locks
+    for cid in list(CLAIM_LOCKS.keys()):
+        if not is_lock_active(CLAIM_LOCKS[cid]):
+            del CLAIM_LOCKS[cid]
+
+    # Annotate claims with lock status
+    for c in all_claims:
+        cid = c["id"]
+        if cid in CLAIM_LOCKS and is_lock_active(CLAIM_LOCKS[cid]):
+            c["locked_by"] = CLAIM_LOCKS[cid].get("agent_name")
+            c["locked_agent_id"] = CLAIM_LOCKS[cid].get("agent_id")
+            c["locked_at"] = CLAIM_LOCKS[cid].get("locked_at")
+        else:
+            c["locked_by"] = None
+            c["locked_agent_id"] = None
+            c["locked_at"] = None
+
+    st = (status_filter or "flagged").lower()
+
+    if st in ["flagged", "in_review"]:
+        return [c for c in all_claims if c.get("status") in ["flagged", "in_review"]]
+    elif st == "unassigned":
+        return [
+            c for c in all_claims 
+            if c.get("status") in ["flagged", "in_review"] 
+            and not c.get("agent_id") 
+            and c["id"] not in CLAIM_LOCKS
+        ]
+    elif st == "my_cases":
+        ag_id = current_agent_id or "ag_101"
+        return [
+            c for c in all_claims 
+            if (c.get("agent_id") == ag_id or CLAIM_LOCKS.get(c["id"], {}).get("agent_id") == ag_id)
+            and c.get("status") in ["flagged", "in_review", "awaiting_customer"]
+        ]
+    elif st == "approved":
+        return [
+            c for c in all_claims 
+            if c.get("status") in ["approved", "agent_approved", "auto_approved"]
+        ]
+    elif st == "rejected":
+        return [
+            c for c in all_claims 
+            if c.get("status") in ["rejected", "agent_rejected", "auto_rejected"]
+        ]
+    elif st == "resolved":
+        return [
+            c for c in all_claims 
+            if c.get("status") in ["approved", "agent_approved", "auto_approved", "rejected", "agent_rejected", "auto_rejected", "partially_refunded"]
+        ]
+    elif st == "all":
+        return all_claims
+
+    return [c for c in all_claims if c.get("status") == st]
+
+@router.post("/claims/{claim_id}/lock")
+def lock_claim(claim_id: str, payload: ClaimLockRequest):
+    """
+    Acquires an atomic exclusive lock on a claim for an agent.
+    If locked by another agent within TTL, returns 409 Conflict.
+    """
+    claim = db_manager.get_claim(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+
+    existing_lock = CLAIM_LOCKS.get(claim_id)
+    if existing_lock and is_lock_active(existing_lock):
+        if existing_lock.get("agent_id") != payload.agent_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Case is currently locked by {existing_lock.get('agent_name', 'another specialist')}."
+            )
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    CLAIM_LOCKS[claim_id] = {
+        "agent_id": payload.agent_id,
+        "agent_name": payload.agent_name or "Specialist",
+        "locked_at": now_iso
+    }
+
+    # Update assigned agent on claim record
+    db_manager.update_claim(claim_id, {
+        "agent_id": payload.agent_id,
+        "locked_by": payload.agent_name,
+        "locked_at": now_iso
+    })
+
+    return {
+        "status": "locked",
+        "claim_id": claim_id,
+        "locked_by": payload.agent_name,
+        "locked_agent_id": payload.agent_id,
+        "locked_at": now_iso,
+        "ttl_seconds": LOCK_TTL_SECONDS
+    }
+
+@router.post("/claims/{claim_id}/unlock")
+def unlock_claim(claim_id: str, payload: ClaimLockRequest):
+    """Releases the lock on a claim."""
+    existing_lock = CLAIM_LOCKS.get(claim_id)
+    if existing_lock and is_lock_active(existing_lock):
+        if existing_lock.get("agent_id") != payload.agent_id and payload.agent_id != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot unlock case: Claim is held by {existing_lock.get('agent_name', 'another specialist')}."
+            )
+    if claim_id in CLAIM_LOCKS:
+        del CLAIM_LOCKS[claim_id]
+
+    db_manager.update_claim(claim_id, {
+        "locked_by": None,
+        "locked_at": None
+    })
+
+    return {"status": "unlocked", "claim_id": claim_id}
+
+
+@router.get("/claims/{claim_id}/context")
+def get_claim_chat_context(claim_id: str):
+    """
+    Returns full transcript, associated session, catalog reference photos,
+    and active lock info for a case.
+    """
+    claim = db_manager.get_claim(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+
+    # 1. Match catalog reference image for split-view comparison
+    product_name = claim.get("product_name", "")
+    catalog_reference_url = None
+    catalog_sku = None
+
+    for prod in PRODUCTS_CATALOG:
+        if prod["name"].lower() in product_name.lower() or product_name.lower() in prod["name"].lower():
+            catalog_sku = prod["sku"]
+            catalog_reference_url = f"/seed/product_images/{prod['sku']}/front_1.jpg"
+            break
+
+    if not catalog_reference_url and PRODUCTS_CATALOG:
+        catalog_reference_url = f"/seed/product_images/{PRODUCTS_CATALOG[0]['sku']}/front_1.jpg"
+
+    # 2. Search active sessions
+    matched_session = None
+    for sess_id, sess_data in session_store.memory_store.items():
+        if sess_data.get("claim_id") == claim_id or claim.get("session_id") == sess_id:
+            matched_session = sess_data
+            break
+
+
+    # 3. Retrieve or construct messages
+    messages = []
+    session_id = f"sess_{claim_id[:8]}"
+
+    if matched_session and matched_session.get("messages"):
+        messages = matched_session["messages"]
+        session_id = matched_session["session_id"]
+    elif claim.get("messages") and isinstance(claim["messages"], list):
+        messages = claim["messages"]
+    else:
+        # Realistic transcript representation
+        created_at = claim.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()
+        refund_amt = claim.get("refund_amount", 0.0)
+        messages = [
+            {"sender": "bot", "text": "Hi! I'm here to help with your refund claim. Can I get your order ID?", "timestamp": created_at},
+            {"sender": "customer", "text": claim.get("order_id", "ORD-SW003"), "timestamp": created_at},
+            {"sender": "bot", "text": f"Order identified: **{product_name}** (₹{float(refund_amt):,.2f}). Please describe the defect.", "timestamp": created_at},
+            {"sender": "customer", "text": claim.get("defect_description", "Defect reported"), "timestamp": created_at},
+            {"sender": "bot", "text": "To verify your claim, please upload a clear image of the product defect.", "timestamp": created_at},
+            {"sender": "customer", "text": "Attached defect evidence photo.", "timestamp": created_at}
+        ]
+        if claim.get("status") in ["agent_approved", "approved", "auto_approved"]:
+            messages.append({"sender": "bot", "text": f"Claim verified and approved for refund of ₹{float(refund_amt):,.2f}.", "timestamp": created_at})
+        elif claim.get("status") in ["agent_rejected", "rejected", "auto_rejected"]:
+            messages.append({"sender": "bot", "text": "Claim declined under company policy guidelines.", "timestamp": created_at})
+        else:
+            messages.append({"sender": "bot", "text": "Claim transferred to support specialist for manual review.", "timestamp": created_at})
+
+    # Lock state
+    lock_info = CLAIM_LOCKS.get(claim_id)
+    if lock_info and not is_lock_active(lock_info):
+        lock_info = None
+
+    return {
+        "claim_id": claim_id,
+        "session_id": session_id,
+        "messages": messages,
+        "catalog_sku": catalog_sku,
+        "catalog_reference_url": catalog_reference_url,
+        "lock_info": lock_info,
+        "claim": claim
+    }
+
+@router.post("/claims/{claim_id}/resolve")
+def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
+    """
+    Adjudicates a claim:
+    - approve: full refund
+    - reject: decline claim with notes
+    - partial_refund: approved with specific partial amount
+    - request_info: marks awaiting_customer and posts question to session
+    """
+    claim = db_manager.get_claim(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+
+    existing_lock = CLAIM_LOCKS.get(claim_id)
+    if existing_lock and is_lock_active(existing_lock):
+        if existing_lock.get("agent_id") != payload.agent_id and payload.agent_id != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot resolve case: Claim is actively locked by {existing_lock.get('agent_name', 'another specialist')}."
+            )
+
+    action = payload.action.lower()
+
+    valid_actions = ["approve", "reject", "agent_approved", "agent_rejected", "partial_refund", "request_info"]
+    if action not in valid_actions:
+        raise HTTPException(status_code=400, detail=f"Invalid action '{action}'. Valid: {valid_actions}")
+
+    new_status = claim.get("status")
+    refund_amount = claim.get("refund_amount", 0.0)
+
+    if action in ["approve", "agent_approved"]:
+        new_status = "agent_approved"
+        resolution_msg = f"Approved in full (₹{float(refund_amount):,.2f}) by Specialist ({payload.agent_id})."
+    elif action in ["reject", "agent_rejected"]:
+        new_status = "agent_rejected"
+        resolution_msg = f"Declined by Specialist ({payload.agent_id}). Reason: {payload.agent_notes or 'Defect unverified'}"
+    elif action == "partial_refund":
+        new_status = "partially_refunded"
+        refund_amount = float(payload.refund_amount or (refund_amount * 0.5))
+        resolution_msg = f"Partial refund of ₹{refund_amount:,.2f} granted by Specialist ({payload.agent_id})."
+    elif action == "request_info":
+        new_status = "awaiting_customer"
+        resolution_msg = f"Specialist requested additional clarification: {payload.agent_notes}"
+
+    # Update database record
+    updated_claim = db_manager.update_claim(claim_id, {
+        "status": new_status,
+        "agent_id": payload.agent_id,
+        "agent_notes": payload.agent_notes or "",
+        "resolution": resolution_msg,
+        "refund_amount": refund_amount
+    })
+
+    # Release lock upon resolution
+    if action != "request_info" and claim_id in CLAIM_LOCKS:
+        del CLAIM_LOCKS[claim_id]
+
+    # Post notification message into active chat session if available
+    for sess_id, sess_data in session_store.memory_store.items():
+        if sess_data.get("claim_id") == claim_id:
+            sess_data["messages"].append({
+                "sender": "system",
+                "text": f"STATUS UPDATE: {resolution_msg}",
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+            })
+            sess_data["current_state"] = "RESOLUTION" if action != "request_info" else "REQUEST_PHOTO"
+            session_store.set_session(sess_id, sess_data)
+            break
+
+    # Record in audit log
+    db_manager.record_audit_log(
+        actor_id=payload.agent_id,
+        actor_role="agent",
+        action=f"CLAIM_{action.upper()}",
+        entity_type="claim",
+        entity_id=claim_id,
+        before={"status": claim.get("status"), "amount": claim.get("refund_amount")},
+        after={"status": new_status, "amount": refund_amount, "notes": payload.agent_notes}
+    )
+
+    return {
+        "success": True,
+        "claim_id": claim_id,
+        "status": new_status,
+        "refund_amount": refund_amount,
+        "resolution": resolution_msg,
+        "updated_claim": updated_claim
+    }
+
+@router.post("/reset-queue")
+def reset_claims_queue():
+    """Wipes all claims, locks, and active sessions for a clean fresh start."""
+    CLAIM_LOCKS.clear()
+    session_store.memory_store.clear()
+    db_manager.clear_all_claims()
+    return {"status": "success", "message": "Queue, locks, and active sessions successfully reset."}
+

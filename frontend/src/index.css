@@ -1,0 +1,158 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --ink: #1C2321;
+    --paper: #F7F5F0;
+    --surface: #FFFFFF;
+    --slate: #5B6563;
+    --slate-border: rgba(91, 101, 99, 0.20);
+    --verify-teal: #1F6F64;
+    --claim-rust: #A8491F;
+    --agent-blue: #3A4F66;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 15px;
+    line-height: 1.55;
+    background-color: #F7F5F0;
+    color: #1C2321;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Fraunces', Georgia, serif;
+    color: #1C2321;
+    letter-spacing: -0.015em;
+  }
+
+  /* No harsh rounded bubbly corners, strict 6px radius */
+  button, input, select, textarea {
+    border-radius: 6px;
+    font-family: inherit;
+  }
+}
+
+/* Hairline Ledger Card - No drop shadows */
+.ledger-card {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(91, 101, 99, 0.20);
+  border-radius: 6px;
+  box-shadow: none !important;
+}
+
+/* Data / Amounts / IDs */
+.ledger-mono {
+  font-family: 'IBM Plex Mono', Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* Status Badges - Muted and subtle */
+.badge-approved {
+  background-color: rgba(31, 111, 100, 0.10);
+  color: #1F6F64;
+  border: 1px solid rgba(31, 111, 100, 0.25);
+}
+
+.badge-review {
+  background-color: rgba(184, 134, 11, 0.10);
+  color: #B8860B;
+  border: 1px solid rgba(184, 134, 11, 0.25);
+}
+
+.badge-rejected {
+  background-color: rgba(139, 58, 58, 0.10);
+  color: #8B3A3A;
+  border: 1px solid rgba(139, 58, 58, 0.25);
+}
+
+.badge-draft {
+  background-color: rgba(138, 133, 120, 0.12);
+  color: #8A8578;
+  border: 1px solid rgba(138, 133, 120, 0.25);
+}
+
+/* Alias for badge-review (used in CustomerOrders) */
+.badge-in-review {
+  background-color: rgba(184, 134, 11, 0.10);
+  color: #B8860B;
+  border: 1px solid rgba(184, 134, 11, 0.25);
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F7F5F0;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(91, 101, 99, 0.25);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(91, 101, 99, 0.40);
+}
+
+/* Focus ring - clean and muted */
+:focus-visible {
+  outline: 2px solid #1F6F64;
+  outline-offset: 1px;
+}
+
+/* Typing indicator dots */
+@keyframes typingBounce {
+  0%, 60%, 100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-4px);
+  }
+}
+
+.typing-dot {
+  animation: typingBounce 1.2s infinite;
+}
+
+.typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* Hide scrollbar utility */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Modal fade-in animation */
+@keyframes fadeIn {
+  from { opacity: 0; transform: scale(0.98); }
+  to   { opacity: 1; transform: scale(1); }
+}
+.animate-in {
+  animation-fill-mode: both;
+}
+.fade-in {
+  animation-name: fadeIn;
+}
+.duration-150 {
+  animation-duration: 150ms;
+}
