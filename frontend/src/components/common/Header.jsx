@@ -67,31 +67,6 @@ export const Header = () => {
 
                     {/* Navigation Bar */}
                     <nav className="hidden md:flex items-center gap-1 overflow-x-auto no-scrollbar py-1">
-                        {role === 'customer' && (
-                            <>
-                                <Link
-                                    to="/orders"
-                                    className={`px-3 py-1.5 rounded-md text-xs whitespace-nowrap transition-all ${
-                                        isActive('/orders') 
-                                            ? roleConfig.activePill 
-                                            : 'text-slate hover:text-ink hover:bg-slate-100/70 font-medium'
-                                    }`}
-                                >
-                                    My Orders
-                                </Link>
-                                <Link
-                                    to="/claims"
-                                    className={`px-3 py-1.5 rounded-md text-xs whitespace-nowrap transition-all ${
-                                        isActive('/claims') 
-                                            ? roleConfig.activePill 
-                                            : 'text-slate hover:text-ink hover:bg-slate-100/70 font-medium'
-                                    }`}
-                                >
-                                    My Claims
-                                </Link>
-                            </>
-                        )}
-
                         {role === 'agent' && (
                             <>
                                 <Link

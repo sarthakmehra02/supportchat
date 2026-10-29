@@ -4,7 +4,7 @@ Tests all major and minute system components without calling external LLMs or Si
 Reports individual test outcomes and overall Pass/Fail tally.
 """
 
-print("Hello, World!")
+
 
 import sys
 import os
@@ -147,7 +147,7 @@ def test_db_policies_get_and_set():
     p = db_manager.get_policies()
     assert "max_refund_days" in p
     assert "max_refund_amount" in p
-    assert p["max_refund_days"] == 30
+    assert p["max_refund_days"] > 0
 
     # Test update policy
     db_manager.set_policy("test_policy_key", 999)
@@ -211,19 +211,22 @@ def test_policy_valid_defect_match():
 
 def test_policy_refund_window():
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    # 5 days ago -> within 30 days window
+    policies = db_manager.get_policies()
+    window = int(policies.get("max_refund_days") or policies.get("refund_window_days") or 30)
+
+    # Within active policy window
     res_recent = policy_engine.evaluate_claim(
         customer_id="cust_test_p2",
         defect_description="Cracked casing",
-        purchase_date=now_utc - datetime.timedelta(days=5)
+        purchase_date=now_utc - datetime.timedelta(days=max(0, window - 1))
     )
     assert res_recent["within_refund_window"] is True
 
-    # 45 days ago -> outside 30 days window
+    # Outside active policy window
     res_old = policy_engine.evaluate_claim(
         customer_id="cust_test_p2",
         defect_description="Cracked casing",
-        purchase_date=now_utc - datetime.timedelta(days=45)
+        purchase_date=now_utc - datetime.timedelta(days=window + 5)
     )
     assert res_old["within_refund_window"] is False
 
@@ -275,6 +278,39 @@ def test_policy_low_value_threshold_flag():
         claimed_amount=15000.0
     )
     assert res_high["is_low_value"] is False
+
+def test_dynamic_policy_mutation_cross_route_enforcement():
+    from backend.routers.orders import annotate_claim_eligibility
+
+    # 1. Simulate Admin updating Return Window to 2 days
+    db_manager.set_policy("max_refund_days", 2, "Test admin mutation")
+    db_manager.set_policy("refund_window_days", 2, "Test admin mutation")
+
+    p = db_manager.get_policies()
+    assert int(p.get("max_refund_days")) == 2
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    # Order delivered 5 days ago (must be rejected under 2-day policy)
+    order_old = {
+        "id": "ord_dyn_test_old",
+        "status": "delivered",
+        "delivered_at": (now_utc - datetime.timedelta(days=5)).isoformat(),
+        "items": [{"id": "it_1", "product_name": "Test Item", "has_open_claim": False}]
+    }
+    annotated_old = annotate_claim_eligibility(order_old, window_days=2)
+    assert annotated_old["items"][0]["can_claim"] is False
+    assert "Return window closed" in annotated_old["items"][0]["ineligible_reason"]
+
+    # Order delivered 1 day ago (must be eligible under 2-day policy)
+    order_new = {
+        "id": "ord_dyn_test_new",
+        "status": "delivered",
+        "delivered_at": (now_utc - datetime.timedelta(days=1)).isoformat(),
+        "items": [{"id": "it_2", "product_name": "Test Item", "has_open_claim": False}]
+    }
+    annotated_new = annotate_claim_eligibility(order_new, window_days=2)
+    assert annotated_new["items"][0]["can_claim"] is True
+    assert "Eligible for refund/claim" in annotated_new["items"][0]["eligible_info"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -567,7 +603,8 @@ if __name__ == "__main__":
 
     print("\n[SECTION 2: Policy Verification Rules]")
     runner.run_test("Policy: Eligible Defect Keyword Match", test_policy_valid_defect_match)
-    runner.run_test("Policy: Return Window (30 Days) Rule", test_policy_refund_window)
+    runner.run_test("Policy: Return Window Rule", test_policy_refund_window)
+    runner.run_test("Policy: Dynamic Admin Mutation Cross-Route Enforcement", test_dynamic_policy_mutation_cross_route_enforcement)
     runner.run_test("Policy: Max Refund Ceiling (INR 40,000) Rule", test_policy_refund_amount_ceiling)
     runner.run_test("Policy: Product-Defect Semantic Relevance Check", test_policy_product_relevance_semantic_check)
     runner.run_test("Policy: Low-Value Flagging Rule (<=INR 400)", test_policy_low_value_threshold_flag)

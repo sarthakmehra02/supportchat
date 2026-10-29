@@ -142,8 +142,10 @@ def annotate_claim_eligibility(order: Dict[str, Any], window_days: int = 30) -> 
     now = datetime.datetime.now(datetime.timezone.utc)
     status = order.get("status")
     delivered_at_str = order.get("delivered_at")
+    order["return_window_days"] = window_days
 
     for item in order.get("items", []):
+        item["return_window_days"] = window_days
         if item.get("has_open_claim"):
             item["can_claim"] = False
             item["ineligible_reason"] = f"Claim already filed ({item.get('claim_id')})"
@@ -168,12 +170,12 @@ def annotate_claim_eligibility(order: Dict[str, Any], window_days: int = 30) -> 
             if days_since > window_days:
                 item["can_claim"] = False
                 expiry_date = (delivered_at + datetime.timedelta(days=window_days)).strftime("%d %b %Y")
-                item["ineligible_reason"] = f"Return window closed on {expiry_date} ({days_since} days since delivery)"
+                item["ineligible_reason"] = f"Return window closed on {expiry_date} ({days_since} days since delivery, max {window_days} days)"
             else:
                 item["can_claim"] = True
                 days_left = window_days - days_since
                 item["ineligible_reason"] = None
-                item["eligible_info"] = f"Eligible for refund/claim ({days_left} days remaining)"
+                item["eligible_info"] = f"Eligible for refund/claim ({days_left} of {window_days} days remaining)"
         except Exception:
             item["can_claim"] = True
             item["ineligible_reason"] = None
@@ -188,7 +190,8 @@ def list_orders(current_user: Dict[str, Any] = Depends(get_current_user)) -> Lis
     role = current_user.get("role", "customer")
 
     policies = db_manager.get_policies()
-    window_days = int(policies.get("refund_window_days", 30))
+    raw_window = policies.get("max_refund_days") or policies.get("refund_window_days") or 30
+    window_days = int(raw_window)
 
     if db_manager.client:
         try:
@@ -213,7 +216,8 @@ def get_order_detail(order_id: str, current_user: Dict[str, Any] = Depends(get_c
     email = current_user.get("email", "")
 
     policies = db_manager.get_policies()
-    window_days = int(policies.get("refund_window_days", 30))
+    raw_window = policies.get("max_refund_days") or policies.get("refund_window_days") or 30
+    window_days = int(raw_window)
 
     if db_manager.client:
         try:

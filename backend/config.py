@@ -1,12 +1,20 @@
 import os
 import sys
 from pydantic_settings import BaseSettings
-from typing import List, Optional
+from pydantic import field_validator
+from typing import List, Optional, Any
 
 class Settings(BaseSettings):
     # App Settings
     APP_NAME: str = "Claims Support Platform v2"
     DEBUG: bool = False
+
+    @field_validator("DEBUG", mode="before")
+    @classmethod
+    def parse_debug_flag(cls, v: Any) -> bool:
+        if isinstance(v, str):
+            return v.lower().strip() in ("true", "1", "t", "yes", "y", "debug", "dev")
+        return bool(v)
     PORT: int = 8000
     HOST: str = "0.0.0.0"
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"

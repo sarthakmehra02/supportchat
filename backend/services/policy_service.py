@@ -56,7 +56,7 @@ class PolicyEngine:
         """
         policies = db_manager.get_policies()
 
-        max_days = int(policies.get("max_refund_days", 30))
+        max_days = int(policies.get("max_refund_days") or policies.get("refund_window_days") or 30)
         max_amount = float(policies.get("max_refund_amount", 40000))
 
         # Fallback keyword stems — covers both exact and morphological variants
@@ -80,7 +80,7 @@ class PolicyEngine:
         # Check 1: Refund Window Check
         now_utc = datetime.now(timezone.utc)
         if not purchase_date:
-            purchase_date = now_utc - timedelta(days=10)
+            purchase_date = now_utc
         elif purchase_date.tzinfo is None:
             purchase_date = purchase_date.replace(tzinfo=timezone.utc)
         
@@ -108,7 +108,7 @@ class PolicyEngine:
         results["abuse_claim_limit"] = abuse_limit
 
         # Check 5: Refund Amount Within Limit Check
-        effective_amount = claimed_amount if claimed_amount > 0 else 14999.0
+        effective_amount = float(claimed_amount) if claimed_amount is not None else 0.0
         results["within_refund_limit"] = (effective_amount <= max_amount)
         results["claimed_amount"] = effective_amount
         results["max_allowed_amount"] = max_amount

@@ -227,7 +227,7 @@ class LLMService:
         """
         sanitized = cls.sanitize_user_input(question)
 
-        max_days = policies.get("max_refund_days", 30)
+        max_days = policies.get("max_refund_days") or policies.get("refund_window_days") or 30
         max_amount = policies.get("max_refund_amount", 40000)
         eligible = policies.get("eligible_defects", "broken, damaged, missing parts, cracked, leaked, faulty, expired")
 

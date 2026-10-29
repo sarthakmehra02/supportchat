@@ -43,6 +43,12 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
     });
 
     useEffect(() => {
+        if (defaultTab) {
+            setActiveTab(defaultTab);
+        }
+    }, [defaultTab]);
+
+    useEffect(() => {
         loadData();
     }, [user?.email]);
 
@@ -78,8 +84,20 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
         }
     };
 
-    // Dynamically calculate days remaining based on TODAY's date (30 - days passed)
+    // Dynamically calculate days remaining based on active policy return window
     const getDynamicReturnStatus = (order, item, windowDays = 30) => {
+        const effectiveWindow = item?.return_window_days ?? order?.return_window_days ?? windowDays;
+
+        // If backend already precomputed eligibility, use backend authoritative evaluation
+        if (item?.can_claim !== undefined) {
+            return {
+                canClaim: Boolean(item.can_claim),
+                label: item.can_claim 
+                    ? (item.eligible_info || `Eligible for return/refund (${effectiveWindow} days policy)`)
+                    : (item.ineligible_reason || `Return window closed (${effectiveWindow} days policy)`)
+            };
+        }
+
         if (item?.has_open_claim) {
             return { canClaim: false, label: `Claim already filed (${item.claim_id})` };
         }
@@ -92,19 +110,19 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
         const delivered = new Date(order.delivered_at);
         const now = new Date();
         const diffDays = Math.floor((now.getTime() - delivered.getTime()) / (1000 * 60 * 60 * 24));
-        const daysLeft = windowDays - diffDays;
+        const daysLeft = effectiveWindow - diffDays;
 
-        if (diffDays > windowDays || daysLeft <= 0) {
+        if (diffDays > effectiveWindow || daysLeft <= 0) {
             return {
                 canClaim: false,
                 daysLeft: 0,
-                label: `Return window closed (${diffDays} days since delivery)`
+                label: `Return window closed (${diffDays} days since delivery, max ${effectiveWindow} days)`
             };
         }
         return {
             canClaim: true,
             daysLeft,
-            label: `Eligible for return/refund (${daysLeft} days to return)`
+            label: `Eligible for return/refund (${daysLeft} of ${effectiveWindow} days remaining)`
         };
     };
 
@@ -135,76 +153,55 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
             <Header />
 
             <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
-                {/* Customer Welcome Card */}
-                <div className="ledger-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                        <div className="flex items-center gap-2 mb-1">
-                            <span className="text-[11px] font-mono uppercase tracking-widest text-slate">
-                                Customer Account Portal
-                            </span>
-                            <span className="w-1.5 h-1.5 rounded-full bg-verify-teal" />
-                            <span className="text-[11px] font-mono text-slate">
-                                {user?.email || profile?.email || 'customer@example.com'}
-                            </span>
-                        </div>
-                        <h1 className="font-serif text-2xl font-normal text-ink">
-                            Purchases & Guarantee Claims
-                        </h1>
-                        <p className="text-xs text-slate mt-1 max-w-xl">
-                            Review delivery status, inspect product warranties, and file automated resolution claims with our AI Support Assistant.
-                        </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
+                {/* Tab Navigation */}
+                <div className="flex items-center justify-between border-b border-slate-border text-xs">
+                    <div className="flex items-center gap-6">
                         <button
-                            onClick={() => {
-                                setClaimModal({ isOpen: true, orderId: null, productName: null, orderAmount: null });
-                            }}
-                            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white rounded-md hover:opacity-95 transition-opacity"
-                            style={{ background: T.teal }}
+                            onClick={() => setActiveTab('orders')}
+                            className={`pb-3 font-medium transition-colors relative flex items-center gap-2 ${
+                                activeTab === 'orders'
+                                    ? 'text-ink font-semibold'
+                                    : 'text-slate hover:text-ink'
+                            }`}
                         >
-                            <ShieldAlert className="w-3.5 h-3.5" />
-                            New Support Claim
+                            <ShoppingBag className="w-3.5 h-3.5" />
+                            <span>My Orders ({orders.length})</span>
+                            {activeTab === 'orders' && (
+                                <span
+                                    className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full"
+                                    style={{ background: T.teal }}
+                                />
+                            )}
+                        </button>
+
+                        <button
+                            onClick={() => setActiveTab('claims')}
+                            className={`pb-3 font-medium transition-colors relative flex items-center gap-2 ${
+                                activeTab === 'claims'
+                                    ? 'text-ink font-semibold'
+                                    : 'text-slate hover:text-ink'
+                            }`}
+                        >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>My Claims ({claims.length})</span>
+                            {activeTab === 'claims' && (
+                                <span
+                                    className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full"
+                                    style={{ background: T.teal }}
+                                />
+                            )}
                         </button>
                     </div>
-                </div>
-
-                {/* Tab Navigation */}
-                <div className="flex items-center border-b border-slate-border gap-6 text-xs">
-                    <button
-                        onClick={() => setActiveTab('orders')}
-                        className={`pb-3 font-medium transition-colors relative flex items-center gap-2 ${
-                            activeTab === 'orders'
-                                ? 'text-ink font-semibold'
-                                : 'text-slate hover:text-ink'
-                        }`}
-                    >
-                        <ShoppingBag className="w-3.5 h-3.5" />
-                        <span>My Orders ({orders.length})</span>
-                        {activeTab === 'orders' && (
-                            <span
-                                className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full"
-                                style={{ background: T.teal }}
-                            />
-                        )}
-                    </button>
 
                     <button
-                        onClick={() => setActiveTab('claims')}
-                        className={`pb-3 font-medium transition-colors relative flex items-center gap-2 ${
-                            activeTab === 'claims'
-                                ? 'text-ink font-semibold'
-                                : 'text-slate hover:text-ink'
-                        }`}
+                        onClick={() => {
+                            setClaimModal({ isOpen: true, orderId: null, productName: null, orderAmount: null });
+                        }}
+                        className="mb-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white rounded-md hover:opacity-95 transition-opacity"
+                        style={{ background: T.teal }}
                     >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>Active Claims ({claims.length})</span>
-                        {activeTab === 'claims' && (
-                            <span
-                                className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full"
-                                style={{ background: T.teal }}
-                            />
-                        )}
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        New Support Claim
                     </button>
                 </div>
 

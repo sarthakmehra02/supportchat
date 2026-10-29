@@ -432,11 +432,11 @@ export const AgentPortal = () => {
                                         <div className="space-y-2">
                                             <div className="grid grid-cols-2 gap-2 text-xs">
                                                 {[
-                                                    { label: 'Within Policy Return Window (≤30 Days)', pass: selectedClaim.policy_check.within_refund_window },
+                                                    { label: `Within Policy Return Window (≤${selectedClaim.policy_check.max_allowed_days ?? 30} Days)`, pass: selectedClaim.policy_check.within_refund_window },
                                                     { label: 'Defect Category Match', pass: selectedClaim.policy_check.valid_defect },
                                                     { label: 'Semantic Relevance Validation', pass: selectedClaim.policy_check.product_relevance_valid !== false },
-                                                    { label: 'Abuse Rate Threshold (<3 prior)', pass: selectedClaim.policy_check.not_repeat_abuser },
-                                                    { label: 'Refund Ceiling Rule (≤₹40,000)', pass: selectedClaim.policy_check.within_refund_limit },
+                                                    { label: `Abuse Rate Threshold (<${selectedClaim.policy_check.abuse_claim_limit ?? 3} prior)`, pass: selectedClaim.policy_check.not_repeat_abuser },
+                                                    { label: `Refund Ceiling Rule (≤₹${Number(selectedClaim.policy_check.max_allowed_amount ?? 40000).toLocaleString('en-IN')})`, pass: selectedClaim.policy_check.within_refund_limit },
                                                 ].map(({ label, pass }) => (
                                                     <div
                                                         key={label}

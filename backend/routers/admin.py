@@ -361,6 +361,7 @@ def get_policies(
     policies = db_manager.get_policies()
     default_policies = {
         "max_refund_days": 30,
+        "refund_window_days": 30,
         "max_refund_amount": 40000.0,
         "eligible_defects": "broken, damaged, missing, wrong, cracked, leaked, faulty, expired, spoiled, crack, dent",
         "requires_photo_threshold_inr": 500.0,
@@ -371,6 +372,11 @@ def get_policies(
         "max_allowed_claims_for_auto_refund": 2
     }
     merged = {**default_policies, **policies}
+    # Keep synonyms aligned
+    window = merged.get("max_refund_days") or merged.get("refund_window_days")
+    if window is not None:
+        merged["max_refund_days"] = window
+        merged["refund_window_days"] = window
     return merged
 
 @router.put("/policies/{key}")
@@ -384,6 +390,10 @@ def update_policy(
     before_val = before_policies.get(key)
 
     db_manager.set_policy(key, payload.value, payload.description or f"Updated policy {key}")
+    if key == "max_refund_days":
+        db_manager.set_policy("refund_window_days", payload.value, payload.description or "Updated return window")
+    elif key == "refund_window_days":
+        db_manager.set_policy("max_refund_days", payload.value, payload.description or "Updated return window")
 
     db_manager.record_audit_log(
         actor_id=admin_user.get("id"),

@@ -6,6 +6,7 @@ Enforces rule #1: Fail-Closed to IN_REVIEW on any UNKNOWN or API anomaly.
 """
 
 from typing import Dict, Any, Optional, List
+from backend.db.supabase_client import db_manager
 from backend.services.image_forensics import image_forensics
 from backend.services.vision_service import vision_service
 from backend.services.sightengine_service import sightengine_service
@@ -60,6 +61,12 @@ class DecisionMatrixEngine:
         flags: List[str] = []
         reason_codes: List[str] = []
         weighted_fraud_score = 0
+
+        # Load active policy settings dynamically
+        policies = db_manager.get_policies()
+        auto_reject_min_score = int(policies.get("auto_reject_min_fraud_score", 75))
+        auto_approve_max_score = int(policies.get("auto_approval_max_fraud_score", 30))
+        abuse_limit = int(policies.get("repeat_claim_abuse_limit", 3))
 
         # ── LAYER 0: Deterministic Policy Engine ──
         policy_res = policy_engine.evaluate_claim(
@@ -216,7 +223,7 @@ class DecisionMatrixEngine:
         #    that could be challenged. This supersedes even high AI-detection signals.
         if is_repeat_abuser:
             reason_codes.append("REPEAT_CLAIM_ABUSE_RULE")
-            flags.append("Account exceeds 3 prior claims in 90-day window -> Escalated to specialist queue")
+            flags.append(f"Account exceeds {policy_res.get('abuse_claim_limit', abuse_limit)} prior claims -> Escalated to specialist queue")
             return {
                 "decision": "IN_REVIEW",
                 "status": "flagged",
@@ -230,7 +237,7 @@ class DecisionMatrixEngine:
             }
 
         # 1. AUTO_REJECT Criteria (AI-based hard signals)
-        if se_pct >= 75 or (call_c == "YES" and raw_vlm.get("confidence") == "high"):
+        if se_pct >= auto_reject_min_score or (call_c == "YES" and raw_vlm.get("confidence") == "high"):
             return {
                 "decision": "AUTO_REJECT",
                 "status": "auto_rejected",
@@ -252,7 +259,7 @@ class DecisionMatrixEngine:
             has_unknown
             or has_mismatch
             or has_unverified
-            or final_fraud_score >= 35
+            or final_fraud_score > auto_approve_max_score
             or not policy_res.get("all_passed", False)
         ):
             return {
