@@ -5,6 +5,7 @@
 backend/.env
 frontend/.env
 username_and_password.txt
+.venv/
 
 # Databases and caches
 *.db

@@ -149,7 +149,7 @@ Built with a tactile, document-oriented aesthetic:
 cd "Support chat"
 
 # Install Python dependencies
-pip install fastapi uvicorn pydantic pydantic-settings pillow imagehash requests exifread supabase pyjwt
+pip install fastapi uvicorn pydantic pydantic-settings pillow imagehash requests exifread supabase pyjwt python-multipart
 
 # Configure environment variables
 # Edit backend/.env with your NVIDIA_NIM_API_KEY and SUPABASE credentials
