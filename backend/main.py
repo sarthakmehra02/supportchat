@@ -83,6 +83,19 @@ app.include_router(chat.router)
 app.include_router(claims.router)
 app.include_router(agent.router)
 
+# ── Static Evidence Media and Product Seed Directories ─────────────────────────
+from fastapi.staticfiles import StaticFiles
+
+uploads_evidence_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads", "evidence"))
+os.makedirs(os.path.join(uploads_evidence_dir, "videos"), exist_ok=True)
+os.makedirs(os.path.join(uploads_evidence_dir, "frames"), exist_ok=True)
+
+seed_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "seed"))
+if os.path.exists(seed_dir):
+    app.mount("/seed", StaticFiles(directory=seed_dir), name="seed")
+
+app.mount("/api/media", StaticFiles(directory=uploads_evidence_dir), name="media")
+
 @app.get("/")
 def root():
     return {
@@ -124,7 +137,7 @@ async def websocket_chat_endpoint(websocket: WebSocket, session_id: str):
             raw_data = await websocket.receive_text()
             data = json.loads(raw_data)
             
-            user_text = data.get("message", "").strip()
+            user_text = (data.get("message") or "").strip()
             state = session_store.get_session(session_id) or {
                 "session_id": session_id,
                 "customer_id": f"cust_{session_id[:8]}",

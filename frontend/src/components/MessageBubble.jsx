@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, User, ShieldCheck } from 'lucide-react';
+import { Bot, User, ShieldCheck, Video } from 'lucide-react';
 
 export const MessageBubble = ({ message }) => {
     const isCustomer = message.sender === 'customer';
@@ -44,6 +44,17 @@ export const MessageBubble = ({ message }) => {
                             alt="Uploaded defect evidence"
                             className="max-h-56 w-full object-cover"
                         />
+                    </div>
+                )}
+
+                {/* Inline Video Previews */}
+                {message.videoUrls && message.videoUrls.length > 0 && (
+                    <div className="mt-2.5 space-y-2">
+                        {message.videoUrls.map((vUrl, i) => (
+                            <div key={i} className="rounded-md overflow-hidden border border-slate-border bg-black/30">
+                                <video src={vUrl} controls className="max-h-48 w-full object-contain" />
+                            </div>
+                        ))}
                     </div>
                 )}
 

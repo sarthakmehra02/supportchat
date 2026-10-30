@@ -2,6 +2,7 @@ import os
 import sys
 import uuid
 import datetime
+import json
 from typing import Dict, Any, List, Optional
 from supabase import create_client, Client
 from backend.config import settings
@@ -34,10 +35,28 @@ class DatabaseManager:
         }
         self._memory_ratings: List[Dict[str, Any]] = []
         self._memory_audit_logs: List[Dict[str, Any]] = []
+        self._memory_videos: Dict[str, Dict[str, Any]] = {}
+        self._memory_video_frames: Dict[str, List[Dict[str, Any]]] = {}
+        self._memory_verifications: Dict[str, Dict[str, Any]] = {}
         self._init_client()
         self._init_seed_claims()
 
     def _init_client(self):
+        # Fast check if Supabase host is resolvable / reachable (prevents 20s+ timeout hangs in sandboxed/offline environments)
+        if settings.SUPABASE_URL:
+            try:
+                import socket
+                from urllib.parse import urlparse
+                host = urlparse(settings.SUPABASE_URL).hostname
+                if host:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                        s.settimeout(0.5)
+                        s.connect((host, 443))
+            except Exception:
+                print('[DB] Supabase host unreachable (offline/sandbox). Operating in in-memory mirror store mode.')
+                self.client = None
+                return
+
         if settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY:
             try:
                 self.client = create_client(
@@ -61,13 +80,83 @@ class DatabaseManager:
         else:
             print("[DB] Supabase credentials not configured in environment.")
 
+    def _save_local_claims(self):
+        try:
+            local_file = os.path.join(os.path.dirname(__file__), "local_claims_store.json")
+            serialized = json.dumps(self._memory_claims, indent=2, default=str)
+            temp_file = local_file + ".tmp"
+            with open(temp_file, "w", encoding="utf-8") as f:
+                f.write(serialized)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_file, local_file)
+        except Exception as e:
+            print(f"[DB] Error saving local claims store: {e}")
+
     def _init_seed_claims(self):
-        """Initialize empty claims collection for fresh start."""
+        """Initialize claims collection from local persistence or seed defaults."""
         self._memory_claims = {}
+        local_file = os.path.join(os.path.dirname(__file__), "local_claims_store.json")
+        if os.path.exists(local_file) and os.path.getsize(local_file) > 0:
+            try:
+                with open(local_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict) and len(data) > 0:
+                        self._memory_claims = data
+                        return
+            except Exception as e:
+                print(f"[DB] Error loading local claims store: {e}")
+
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self._memory_claims = {
+            "clm_seed_sony_01": {
+                "id": "clm_seed_sony_01",
+                "customer_id": "cust_101",
+                "customer_email": "customer1@example.com",
+                "product_name": "Sony WH-1000XM5 Wireless Headphones",
+                "order_id": "ORD-2026-100002",
+                "defect_description": "Headband hinge crack reported with video evidence",
+                "image_url": "/seed/product_images/ELEC-SONY-XM5/front_1.jpg",
+                "fraud_score": 25,
+                "fraud_flags": ["Visual inspection: Inconclusive defect severity, routed for specialist review"],
+                "status": "flagged",
+                "resolution": "Transferred to live agent specialist for manual review.",
+                "refund_amount": 29990.0,
+                "session_id": "sess_seed_sony_01",
+                "messages": [
+                    {"sender": "customer", "text": "I received defective headphones with a cracked headband.", "timestamp": now_iso},
+                    {"sender": "bot", "text": "Your claim has been transferred to a Support Specialist for manual verification.", "timestamp": now_iso}
+                ],
+                "created_at": now_iso,
+                "updated_at": now_iso
+            },
+            "clm_seed_reese_02": {
+                "id": "clm_seed_reese_02",
+                "customer_id": "cust_101",
+                "customer_email": "customer1@example.com",
+                "product_name": "Reese's Peanut Butter Cups 36-Pack",
+                "order_id": "ORD-2026-100001",
+                "defect_description": "Packaging damaged in transit",
+                "image_url": "/seed/product_images/FOOD-REESE-PBC/front_1.jpg",
+                "fraud_score": 10,
+                "fraud_flags": [],
+                "status": "auto_approved",
+                "resolution": "Instant refund approved: Clean claim history and valid defect evidence.",
+                "refund_amount": 3499.0,
+                "session_id": "sess_seed_reese_02",
+                "messages": [
+                    {"sender": "customer", "text": "Package was crushed upon arrival.", "timestamp": now_iso},
+                    {"sender": "bot", "text": "Instant refund approved. Refund credit will post in 3-5 business days.", "timestamp": now_iso}
+                ],
+                "created_at": now_iso,
+                "updated_at": now_iso
+            }
+        }
+        self._save_local_claims()
 
     def clear_all_claims(self):
-        """Wipes all claims from memory and database for a fresh clean start."""
-        self._memory_claims = {}
+        """Resets all claims back to clean default seed claims for a fresh start."""
+        self._init_seed_claims()
         if self.client:
             try:
                 self.client.table("claims").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
@@ -281,9 +370,18 @@ class DatabaseManager:
         seen_ids = set()
         combined = []
         for c in claims_list + filtered_mem:
-            if c["id"] not in seen_ids:
-                seen_ids.add(c["id"])
+            cid = c.get("id")
+            if not cid:
+                continue
+            if cid not in seen_ids:
+                seen_ids.add(cid)
                 combined.append(c)
+
+        # Sort newest first so freshly created or escalated claims appear at the top
+        combined.sort(
+            key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""),
+            reverse=True
+        )
 
         return combined
 
@@ -311,6 +409,7 @@ class DatabaseManager:
             claim_data["created_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
         self._memory_claims[claim_id] = claim_data
+        self._save_local_claims()
 
         if self.client:
             try:
@@ -340,6 +439,7 @@ class DatabaseManager:
         existing.update(updates)
         existing["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self._memory_claims[claim_id] = existing
+        self._save_local_claims()
 
         if self.client:
             try:
@@ -378,25 +478,35 @@ class DatabaseManager:
             except Exception:
                 pass
 
-        # 2. Known seed orders catalog mapping
+        # 2. Known seed orders catalog mapping with dynamic relative dates
+        from datetime import datetime as dt, timezone as tz, timedelta as td
         from scripts.seed import PRODUCTS_CATALOG
+        _now = dt.now(tz.utc)
+        recent_7d = (_now - td(days=7)).strftime("%Y-%m-%d")
+        recent_5d = (_now - td(days=5)).strftime("%Y-%m-%d")
+        recent_10d = (_now - td(days=10)).strftime("%Y-%m-%d")
+        expired_45d = (_now - td(days=45)).strftime("%Y-%m-%d")
+
         catalog_map = {
-            "ORD-SW003": ("Sony WH-1000XM5 Wireless Headphones", 29990.0, "2026-09-24"),
-            "ORD-98765": ("Apple Watch Series 9 GPS 45mm", 44900.0, "2026-09-22"),
-            "ORD-2026-100001": ("Reese's Peanut Butter Cups 36-Pack", 3499.0, "2026-09-26"),
-            "ORD-2026-100002": ("Sony WH-1000XM5 Wireless Headphones", 29990.0, "2026-09-25"),
-            "ORD-2026-200001": ("Philips Digital Air Fryer HD9252/90", 7999.0, "2026-08-10"),
-            "ORD-2026-300004": ("JBL Flip 6 Portable Bluetooth Speaker", 9999.0, "2026-09-28")
+            "ORD-SW003": ("Sony WH-1000XM5 Wireless Headphones", 29990.0, recent_7d),
+            "ORD-98765": ("Apple Watch Series 9 GPS 45mm", 44900.0, recent_5d),
+            "ORD-2026-100001": ("Reese's Peanut Butter Cups 36-Pack", 3499.0, recent_5d),
+            "ORD-2026-100002": ("Sony WH-1000XM5 Wireless Headphones", 29990.0, recent_7d),
+            "ORD-2026-200001": ("Philips Digital Air Fryer HD9252/90", 7999.0, expired_45d),
+            "ORD-2026-300004": ("JBL Flip 6 Portable Bluetooth Speaker", 9999.0, recent_5d)
         }
 
         if clean_id in catalog_map:
             p_name, amt, p_date = catalog_map[clean_id]
+            cat_prod = next((p for p in PRODUCTS_CATALOG if p["name"].lower() == p_name.lower()), {})
             return {
                 "order_id": clean_id,
                 "product_name": p_name,
                 "amount": amt,
                 "purchase_date": p_date,
-                "status": "delivered"
+                "status": "delivered",
+                "sku": cat_prod.get("sku"),
+                "product_category": cat_prod.get("category", "General")
             }
 
         # Match any general order number with deterministic product
@@ -406,8 +516,10 @@ class DatabaseManager:
             "order_id": clean_id,
             "product_name": matched_prod["name"],
             "amount": float(matched_prod["price_inr"]),
-            "purchase_date": "2026-09-20",
-            "status": "delivered"
+            "purchase_date": recent_7d,
+            "status": "delivered",
+            "sku": matched_prod.get("sku"),
+            "product_category": matched_prod.get("category", "General")
         }
 
     def get_customer_approved_claims_count(self, customer_id: str) -> int:
@@ -537,6 +649,145 @@ class DatabaseManager:
             return True
         except ValueError:
             return False
+
+    
+    # ── Video Evidence System ──────────────────────────────────────────────────
+
+    def save_claim_video(self, video_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Record video evidence metadata in memory and Supabase."""
+        vid_id = video_data.get("id") or f"vid_{uuid.uuid4().hex[:10]}"
+        video_data["id"] = vid_id
+        if "created_at" not in video_data:
+            video_data["created_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self._memory_videos[vid_id] = video_data
+
+        if self.client:
+            try:
+                cid = video_data.get("claim_id")
+                self.client.table("claim_videos").upsert({
+                    "id": vid_id,
+                    "claim_id": cid if self._is_valid_uuid(cid) else None,
+                    "customer_id": str(video_data.get("customer_id", "cust_100")),
+                    "storage_path": video_data.get("storage_path"),
+                    "original_filename": video_data.get("original_filename", "video.mp4"),
+                    "file_size": int(video_data.get("file_size", 0)),
+                    "duration": float(video_data.get("duration", 0.0)),
+                    "mime_type": video_data.get("mime_type", "video/mp4"),
+                    "width": int(video_data.get("width") or 0),
+                    "height": int(video_data.get("height") or 0),
+                    "fps": float(video_data.get("fps") or 0.0),
+                    "status": video_data.get("status", "UPLOADED"),
+                    "error_message": video_data.get("error_message")
+                }).execute()
+            except Exception as e:
+                print(f"[DB] claim_videos upsert notice: {e}")
+
+        return video_data
+
+    def update_claim_video_status(self, video_id: str, status: str, error: Optional[str] = None):
+        """Update processing status for a video."""
+        if video_id in self._memory_videos:
+            self._memory_videos[video_id]["status"] = status
+            if error:
+                self._memory_videos[video_id]["error_message"] = error
+            self._memory_videos[video_id]["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        if self.client:
+            try:
+                upd = {"status": status, "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+                if error:
+                    upd["error_message"] = error
+                self.client.table("claim_videos").update(upd).eq("id", video_id).execute()
+            except Exception as e:
+                print(f"[DB] claim_videos status update notice: {e}")
+
+    def save_claim_video_frames(self, video_id: str, frames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Record extracted frame metadata in memory and Supabase."""
+        self._memory_video_frames[video_id] = frames
+        if self.client and frames:
+            try:
+                rows = []
+                for f in frames:
+                    cid = f.get("claim_id")
+                    rows.append({
+                        "id": f.get("frame_id") or f.get("id") or f"frm_{uuid.uuid4().hex[:10]}",
+                        "video_id": video_id,
+                        "claim_id": cid if self._is_valid_uuid(cid) else None,
+                        "frame_index": int(f.get("frame_index", 0)),
+                        "timestamp_seconds": float(f.get("timestamp", 0.0)),
+                        "storage_path": f.get("storage_path"),
+                        "blur_score": float(f.get("blur_score", 0.0)),
+                        "brightness": float(f.get("brightness", 0.0)),
+                        "quality_score": float(f.get("quality_score", 0.0)),
+                        "phash": f.get("phash"),
+                        "selected_for_identity": bool(f.get("selected_for_identity", False)),
+                        "selected_for_ai": bool(f.get("selected_for_ai", False)),
+                        "analysis_type": f.get("analysis_type", "both")
+                    })
+                self.client.table("claim_video_frames").upsert(rows).execute()
+            except Exception as e:
+                print(f"[DB] claim_video_frames upsert notice: {e}")
+        return frames
+
+    def save_video_verification(self, claim_id: str, verification_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Record video verification assessment."""
+        self._memory_verifications[claim_id] = verification_data
+        if self.client and self._is_valid_uuid(claim_id):
+            try:
+                self.client.table("claim_video_verifications").upsert({
+                    "claim_id": claim_id,
+                    "product_identity_assessment": verification_data.get("product_identity", {}),
+                    "ai_detection_assessment": verification_data.get("ai_content_risk", {}),
+                    "video_consistency_assessment": verification_data.get("video_consistency", {}),
+                    "overall_fraud_score": int(verification_data.get("overall_fraud_score", 0)),
+                    "evidence_confidence": verification_data.get("evidence_confidence", "medium"),
+                    "decision": verification_data.get("decision", "IN_REVIEW"),
+                    "summary": verification_data.get("summary", ""),
+                    "processing_errors": verification_data.get("processing_errors", [])
+                }).execute()
+            except Exception as e:
+                print(f"[DB] claim_video_verifications upsert notice: {e}")
+        return verification_data
+
+    def get_claim_videos(self, claim_id: str) -> List[Dict[str, Any]]:
+        """Retrieve all video records associated with a claim."""
+        matched = [v for v in self._memory_videos.values() if v.get("claim_id") == claim_id]
+        if self.client and self._is_valid_uuid(claim_id):
+            try:
+                res = self.client.table("claim_videos").select("*").eq("claim_id", claim_id).execute()
+                if res.data:
+                    existing_ids = {m["id"] for m in matched}
+                    for r in res.data:
+                        if r["id"] not in existing_ids:
+                            matched.append(r)
+            except Exception as e:
+                print(f"[DB] claim_videos fetch notice: {e}")
+        return matched
+
+    def get_claim_video_frames(self, video_id: str) -> List[Dict[str, Any]]:
+        """Retrieve frames for a video."""
+        frames = self._memory_video_frames.get(video_id, [])
+        if not frames and self.client:
+            try:
+                res = self.client.table("claim_video_frames").select("*").eq("video_id", video_id).order("frame_index").execute()
+                if res.data:
+                    frames = res.data
+            except Exception as e:
+                print(f"[DB] claim_video_frames fetch notice: {e}")
+        return frames
+
+    def get_video_verification(self, claim_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve video verification assessment for a claim."""
+        if claim_id in self._memory_verifications:
+            return self._memory_verifications[claim_id]
+        if self.client and self._is_valid_uuid(claim_id):
+            try:
+                res = self.client.table("claim_video_verifications").select("*").eq("claim_id", claim_id).single().execute()
+                if res.data:
+                    return res.data
+            except Exception:
+                pass
+        return None
 
     # ── Agent Rating System ────────────────────────────────────────────────────
 

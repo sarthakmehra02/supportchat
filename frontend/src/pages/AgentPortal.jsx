@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { ClaimCard } from '../components/ClaimCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { FraudBadge } from '../components/FraudBadge';
+import { VideoEvidenceSection } from '../components/VideoEvidenceSection';
 import { Header } from '../components/common/Header';
 import {
     ShieldCheck, AlertTriangle, CheckCircle2, XCircle, RefreshCw,
@@ -12,6 +14,9 @@ import {
 
 export const AgentPortal = () => {
     const { user, profile } = useAuth();
+    const [searchParams] = useSearchParams();
+    const targetClaimId = searchParams.get('claim_id') || searchParams.get('id');
+
     const [claims, setClaims] = useState([]);
     const [filterStatus, setFilterStatus] = useState('flagged');
     const [selectedClaim, setSelectedClaim] = useState(null);
@@ -41,9 +46,24 @@ export const AgentPortal = () => {
         try {
             setIsLoading(true);
             const data = await api.getClaims(status);
-            setClaims(data);
-            if (data.length > 0 && (!selectedClaim || !data.find(c => c.id === selectedClaim.id))) {
-                handleSelectClaim(data[0]);
+            // Sort claims newest first by updated_at / created_at
+            const sorted = (data || []).slice().sort((a, b) => {
+                const da = new Date(a.updated_at || a.created_at || 0).getTime();
+                const db = new Date(b.updated_at || b.created_at || 0).getTime();
+                return db - da;
+            });
+            setClaims(sorted);
+
+            if (sorted.length > 0) {
+                // If specific claim was linked in URL (e.g. from customer modal), prioritize selecting it
+                const target = targetClaimId ? sorted.find(c => c.id === targetClaimId || c.order_id === targetClaimId) : null;
+                if (target) {
+                    handleSelectClaim(target);
+                } else if (!selectedClaim || !sorted.find(c => c.id === selectedClaim.id)) {
+                    handleSelectClaim(sorted[0]);
+                }
+            } else if (targetClaimId && filterStatus !== 'all') {
+                setFilterStatus('all');
             }
         } catch (err) {
             console.error('Fetch claims error:', err);
@@ -380,6 +400,15 @@ export const AgentPortal = () => {
                                         ))}
                                     </div>
                                 </div>
+
+                                {/* Multi-Video Evidence Section (Multi-Angle & Extracted Frames) */}
+                                {((claimContext?.claim?.video_evidence || selectedClaim?.video_evidence) || ((claimContext?.claim?.videos || selectedClaim?.videos)?.length > 0)) && (
+                                    <VideoEvidenceSection
+                                        claim={claimContext?.claim || selectedClaim}
+                                        catalogReferenceUrl={claimContext?.catalog_reference_url}
+                                        catalogSku={claimContext?.catalog_sku}
+                                    />
+                                )}
 
                                 {/* Evidence & Fraud Analysis */}
                                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

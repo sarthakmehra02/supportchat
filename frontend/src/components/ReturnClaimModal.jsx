@@ -21,7 +21,8 @@ export const ReturnClaimModal = ({
     orderId = null,
     productName = null,
     orderAmount = null,
-    customerEmail = 'customer@example.com',
+    customerEmail = 'customer1@example.com',
+    existingClaim = null,
     onClaimCreated = null
 }) => {
     const [sessionId, setSessionId] = useState(null);
@@ -31,9 +32,87 @@ export const ReturnClaimModal = ({
     const [isProcessing, setIsProcessing] = useState(false);
     const [claimResolution, setClaimResolution] = useState(null);
     const [showPhotoUploader, setShowPhotoUploader] = useState(false);
+    const [processingStatus, setProcessingStatus] = useState('');
+    const [processingStep, setProcessingStep] = useState('');
+    const [processingProgress, setProcessingProgress] = useState(0);
     const chatBottomRef = useRef(null);
 
-    // Initialize session whenever modal opens with new order data
+    const startSession = async (forceReset = false) => {
+        try {
+            setIsProcessing(true);
+
+            // If we have an existing claim and not explicitly forcing reset, load it directly
+            if (existingClaim && !forceReset) {
+                const sId = existingClaim.session_id || `sess_${existingClaim.id}`;
+                setSessionId(sId);
+                const isEscalated = existingClaim.status === 'flagged' || existingClaim.status === 'in_review';
+                const isResolved = ['approved', 'auto_approved', 'agent_approved', 'rejected', 'auto_rejected', 'agent_rejected'].includes(existingClaim.status);
+                setCurrentState(isEscalated ? 'ESCALATED' : (isResolved ? 'RESOLUTION' : 'REQUEST_PHOTO'));
+                setMode(isEscalated ? 'human' : 'bot');
+                setClaimResolution(existingClaim);
+
+                const msgs = existingClaim.messages && existingClaim.messages.length > 0
+                    ? existingClaim.messages
+                    : [
+                        { sender: 'customer', text: existingClaim.defect_description || 'Defect reported.', timestamp: existingClaim.created_at || new Date().toISOString() },
+                        { sender: 'bot', text: existingClaim.resolution || 'Your claim has been logged and is under specialist review.', timestamp: existingClaim.updated_at || new Date().toISOString() }
+                    ];
+                setMessages(msgs);
+
+                // Fetch latest live conversation transcript from backend
+                try {
+                    const fresh = await api.getChatHistory(sId);
+                    if (fresh?.messages && fresh.messages.length > 0) {
+                        setMessages(fresh.messages);
+                        if (fresh.current_state) setCurrentState(fresh.current_state);
+                        if (fresh.mode) setMode(fresh.mode);
+                    }
+                } catch (_) {}
+                return;
+            }
+
+            const custId = `cust_${Math.floor(1000 + Math.random() * 9000)}`;
+            const res = await api.startChat(
+                custId,
+                customerEmail,
+                orderId,
+                productName,
+                orderAmount,
+                forceReset
+            );
+            setSessionId(res.session_id);
+            setCurrentState(res.current_state);
+            setMode(res.mode || 'bot');
+
+            if (res.claim_id) {
+                setClaimResolution({
+                    id: res.claim_id,
+                    status: res.metadata?.status || 'flagged',
+                    resolution: res.bot_message
+                });
+            } else {
+                setClaimResolution(null);
+            }
+
+            if (res.messages && res.messages.length > 0) {
+                setMessages(res.messages);
+            } else {
+                setMessages([
+                    {
+                        sender: 'bot',
+                        text: res.bot_message,
+                        timestamp: new Date().toISOString()
+                    }
+                ]);
+            }
+        } catch (err) {
+            console.error('Error starting return claim session:', err);
+        } finally {
+            setIsProcessing(false);
+        }
+    };
+
+    // Initialize or resume session whenever modal opens
     useEffect(() => {
         if (!isOpen) {
             setSessionId(null);
@@ -42,37 +121,8 @@ export const ReturnClaimModal = ({
             return;
         }
 
-        const startSession = async () => {
-            try {
-                setIsProcessing(true);
-                const custId = `cust_${Math.floor(1000 + Math.random() * 9000)}`;
-                const res = await api.startChat(
-                    custId,
-                    customerEmail,
-                    orderId,
-                    productName,
-                    orderAmount
-                );
-                setSessionId(res.session_id);
-                setCurrentState(res.current_state);
-                setMode(res.mode || 'bot');
-                setClaimResolution(null);
-                setMessages([
-                    {
-                        sender: 'bot',
-                        text: res.bot_message,
-                        timestamp: new Date().toISOString()
-                    }
-                ]);
-            } catch (err) {
-                console.error('Error starting return claim session:', err);
-            } finally {
-                setIsProcessing(false);
-            }
-        };
-
-        startSession();
-    }, [isOpen, orderId, productName, orderAmount, customerEmail]);
+        startSession(false);
+    }, [isOpen, orderId, productName, orderAmount, customerEmail, existingClaim?.id]);
 
     // Close on Escape key press
     useEffect(() => {
@@ -147,6 +197,93 @@ export const ReturnClaimModal = ({
             ]);
         } finally {
             setIsProcessing(false);
+        }
+    };
+
+    const handleVideoUpload = async (files) => {
+        if (!sessionId || !files || files.length === 0) return;
+        setIsProcessing(true);
+        setShowPhotoUploader(false);
+        setProcessingStatus('UPLOADED');
+        setProcessingStep('Transmitting video evidence...');
+        setProcessingProgress(10);
+
+        const videoUrls = files.map(f => URL.createObjectURL(f));
+        setMessages((prev) => [
+            ...prev,
+            {
+                sender: 'customer',
+                text: `Attached ${files.length} defect evidence video${files.length > 1 ? "s" : ""}.`,
+                videoUrls,
+                timestamp: new Date().toISOString()
+            }
+        ]);
+
+        try {
+            const uploadRes = await api.uploadVideos(sessionId, files);
+            const taskId = uploadRes.task_id;
+
+            const pollInterval = setInterval(async () => {
+                try {
+                    const statusRes = await api.getVideoStatus(taskId);
+                    if (statusRes) {
+                        setProcessingStatus(statusRes.status);
+                        setProcessingStep(statusRes.step);
+                        setProcessingProgress(statusRes.progress || 0);
+
+                        if (statusRes.status === 'COMPLETED') {
+                            clearInterval(pollInterval);
+                            setIsProcessing(false);
+                            const finalRes = statusRes.result || {};
+                            const nextState = finalRes.current_state || (finalRes.status === 'flagged' ? 'ESCALATED' : 'RESOLUTION');
+                            setCurrentState(nextState);
+                            if (finalRes.mode) {
+                                setMode(finalRes.mode);
+                            } else if (nextState === 'ESCALATED' || finalRes.status === 'flagged') {
+                                setMode('human');
+                            }
+                            setClaimResolution(finalRes);
+                            if (finalRes.bot_message) {
+                                setMessages((prev) => [
+                                    ...prev,
+                                    { sender: 'bot', text: finalRes.bot_message, timestamp: new Date().toISOString() }
+                                ]);
+                            }
+                            if (onClaimCreated) onClaimCreated(finalRes);
+                        } else if (statusRes.status === 'FAILED') {
+                            clearInterval(pollInterval);
+                            setIsProcessing(false);
+                            setMessages((prev) => [
+                                ...prev,
+                                {
+                                    sender: 'bot',
+                                    text: `Video verification could not be completed: ${statusRes.error || "Validation error"}. Please try again.`,
+                                    timestamp: new Date().toISOString()
+                                }
+                            ]);
+                        }
+                    }
+                } catch (pollErr) {
+                    console.error('Error polling video status in modal:', pollErr);
+                }
+            }, 1200);
+
+            setTimeout(() => {
+                clearInterval(pollInterval);
+                setIsProcessing(false);
+            }, 90000);
+
+        } catch (err) {
+            console.error('Error uploading video in modal:', err);
+            setIsProcessing(false);
+            setMessages((prev) => [
+                ...prev,
+                {
+                    sender: 'bot',
+                    text: `Video submission rejected: ${err.message || "Please check file format and duration."}`,
+                    timestamp: new Date().toISOString()
+                }
+            ]);
         }
     };
 
@@ -269,6 +406,15 @@ export const ReturnClaimModal = ({
                     {/* Window Controls */}
                     <div className="flex items-center gap-2 shrink-0">
                         <button
+                            onClick={() => startSession(true)}
+                            disabled={isProcessing}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-slate hover:text-ink bg-surface border border-slate-border rounded hover:bg-paper transition-colors disabled:opacity-50"
+                            title="Start New Conversation / Reset Chat"
+                        >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">New Inquiry</span>
+                        </button>
+                        <button
                             onClick={onClose}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-slate hover:text-ink bg-surface border border-slate-border rounded hover:bg-paper transition-colors"
                             title="Close Return Window (Esc)"
@@ -292,7 +438,7 @@ export const ReturnClaimModal = ({
                             </span>
                         </div>
                         <a
-                            href="/agent"
+                            href={`/agent?claim_id=${claimResolution?.claim_id || claimResolution?.id || existingClaim?.id || ''}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-agent-blue text-white text-[11px] font-medium hover:bg-blue-700 transition-colors shrink-0 ml-2"
@@ -314,8 +460,8 @@ export const ReturnClaimModal = ({
                     </div>
                 )}
 
-                {/* Messages Body */}
-                <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-paper">
+                {/* Main Scrollable Center with visible vertical scrollbar slider */}
+                <div className="flex-1 overflow-y-scroll p-4 sm:p-5 space-y-3 bg-paper custom-scrollbar">
                     {messages.map((msg, idx) => (
                         <MessageBubble key={idx} message={msg} />
                     ))}
@@ -332,6 +478,36 @@ export const ReturnClaimModal = ({
                             </div>
                         </div>
                     )}
+
+                    {/* Evidence Photo/Video Uploader inside scrollable body so it naturally scrolls without clipping */}
+                    {(currentState === 'REQUEST_PHOTO' || showPhotoUploader || (isProcessing && processingStep)) && (
+                        <div className="p-3.5 bg-surface border border-slate-border rounded-lg shadow-sm space-y-2 mt-2">
+                            <div className="flex items-center justify-between mb-1">
+                                <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
+                                    <FileCheck2 className="w-3.5 h-3.5 text-verify-teal" />
+                                    Evidence Required — Attach Video (≤6s, up to 18s total) or Photo
+                                </span>
+                                {showPhotoUploader && currentState !== 'REQUEST_PHOTO' && !isProcessing && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowPhotoUploader(false)}
+                                        className="text-[11px] text-slate hover:text-ink font-medium px-2 py-0.5 rounded hover:bg-slate-hover transition-colors"
+                                    >
+                                        ✕ Cancel
+                                    </button>
+                                )}
+                            </div>
+                            <ImageUploader
+                                onUpload={handleImageUpload}
+                                onUploadVideos={handleVideoUpload}
+                                isProcessing={isProcessing}
+                                processingStatus={processingStatus}
+                                processingStep={processingStep}
+                                processingProgress={processingProgress}
+                            />
+                        </div>
+                    )}
+
                     <div ref={chatBottomRef} />
                 </div>
 
@@ -350,34 +526,20 @@ export const ReturnClaimModal = ({
                     </div>
                 )}
 
-                {/* Evidence Photo Uploader Drawer */}
-                {(currentState === 'REQUEST_PHOTO' || showPhotoUploader) && (
-                    <div className="px-4 py-3 bg-paper border-t border-slate-border shrink-0">
-                        <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
-                                <FileCheck2 className="w-3.5 h-3.5 text-verify-teal" />
-                                Photographic Evidence Required (Max 8MB, JPEG/PNG/WebP)
-                            </span>
-                            {showPhotoUploader && currentState !== 'REQUEST_PHOTO' && (
-                                <button
-                                    onClick={() => setShowPhotoUploader(false)}
-                                    className="text-[11px] text-slate hover:text-ink"
-                                >
-                                    Cancel
-                                </button>
-                            )}
-                        </div>
-                        <ImageUploader onUpload={handleImageUpload} isProcessing={isProcessing} />
-                    </div>
-                )}
-
                 {/* Chat Input Bar */}
                 <div className="shrink-0 bg-surface">
                     <ChatInput
                         onSend={handleSendMessage}
                         disabled={isProcessing}
-                        showUploadOption={true}
-                        onTriggerUpload={() => setShowPhotoUploader(!showPhotoUploader)}
+                        showUploadOption={showPhotoUploader}
+                        onTriggerUpload={() => {
+                            setShowPhotoUploader(prev => !prev);
+                            setTimeout(() => {
+                                chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                            }, 50);
+                        }}
+                        onUploadVideos={handleVideoUpload}
+                        onUploadPhoto={handleImageUpload}
                     />
                 </div>
             </div>

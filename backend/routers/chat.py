@@ -14,6 +14,15 @@ from backend.services.redis_service import session_store
 from backend.services.chat_fsm import chat_fsm
 from backend.services.llm_service import llm_service
 from backend.db.supabase_client import db_manager
+from backend.services.video_processing import (
+    video_service,
+    MAX_VIDEOS_PER_CLAIM,
+    MAX_VIDEO_DURATION_SECONDS,
+    MAX_CLAIM_TOTAL_DURATION_SECONDS,
+    MAX_VIDEO_FILE_SIZE_BYTES
+)
+from backend.services.video_task_runner import video_task_runner
+from typing import List
 
 router = APIRouter(prefix="/api/chat", tags=["Chat"])
 
@@ -28,10 +37,11 @@ def start_chat(payload: StartSessionRequest):
         customer_email=payload.customer_email,
         order_id=payload.order_id,
         product_name=payload.product_name,
-        order_amount=payload.order_amount
+        order_amount=payload.order_amount,
+        reset=bool(payload.reset)
     )
 
-    first_msg = session_data["messages"][0]["text"] if session_data["messages"] else "Hello! How can I assist you?"
+    first_msg = session_data["messages"][-1]["text"] if session_data["messages"] else "Hello! How can I assist you?"
 
     return SendMessageResponse(
         session_id=session_data["session_id"],
@@ -39,10 +49,12 @@ def start_chat(payload: StartSessionRequest):
         current_state=session_data["current_state"],
         mode=session_data.get("mode", "bot"),
         claim_id=session_data.get("claim_id"),
+        messages=session_data.get("messages", []),
         metadata={
             "customer_id": session_data["customer_id"],
             "order_id": session_data.get("order_id"),
-            "product_name": session_data.get("product_name")
+            "product_name": session_data.get("product_name"),
+            "status": session_data.get("status")
         }
     )
 
@@ -69,7 +81,7 @@ def send_message(payload: SendMessageRequest):
         metadata=res.get("metadata", {})
     )
 
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB (supports 18MB+)
 
 @router.post("/upload-image")
 async def upload_image(
@@ -130,6 +142,119 @@ async def upload_image(
 
     return res
 
+
+@router.post("/upload-video")
+def upload_video(
+    session_id: str = Form(...),
+    files: List[UploadFile] = File(...),
+    sync: bool = Form(False)
+):
+    """
+    Handles multiple video evidence uploads (up to 3 videos, <= 6s each, max 18s total).
+    Enforces format validation using actual container file signatures (MP4/MOV).
+    Rejects videos exceeding 6 seconds (never silently trims).
+    Launches asynchronous background verification and returns a tracking task ID.
+    """
+    state = session_store.get_session(session_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    if not files or len(files) == 0:
+        raise HTTPException(status_code=400, detail="At least one video evidence file is required.")
+
+    if len(files) > MAX_VIDEOS_PER_CLAIM:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Video limit exceeded: Maximum {MAX_VIDEOS_PER_CLAIM} videos permitted per claim (received {len(files)})."
+        )
+
+    video_payloads = []
+    total_duration = 0.0
+
+    for f in files:
+        if hasattr(f, "file") and hasattr(f.file, "read"):
+            file_bytes = f.file.read()
+            if hasattr(f.file, "seek"):
+                try:
+                    f.file.seek(0)
+                except Exception:
+                    pass
+        elif hasattr(f, "read"):
+            file_bytes = f.read()
+        elif isinstance(f, (bytes, bytearray)):
+            file_bytes = bytes(f)
+        else:
+            file_bytes = b""
+
+        # 1. Size limit
+        if len(file_bytes) > MAX_VIDEO_FILE_SIZE_BYTES:
+            mb = len(file_bytes) / (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=f"File '{f.filename}' is too large ({mb:.1f}MB). Maximum upload size is {MAX_VIDEO_FILE_SIZE_BYTES // (1024*1024)}MB."
+            )
+
+        # 2. Magic byte check
+        is_valid_magic, detected_mime = video_service.validate_magic_bytes(file_bytes)
+        if not is_valid_magic:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Security Error: File '{f.filename}' failed magic-byte header validation. Only authentic MP4 and QuickTime (MOV) formats are permitted."
+            )
+
+        # 3. Stream validation & duration check
+        val_res, temp_path = video_service.validate_video_file(file_bytes, f.filename)
+        if not val_res.is_valid:
+            raise HTTPException(status_code=400, detail=val_res.error)
+
+        total_duration += val_res.duration
+        video_payloads.append((file_bytes, val_res.filename))
+
+    # 4. Total claim duration check
+    if total_duration > (MAX_CLAIM_TOTAL_DURATION_SECONDS + 0.15):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Total video duration ({total_duration:.1f}s) exceeds the maximum limit of {int(MAX_CLAIM_TOTAL_DURATION_SECONDS)} seconds for a claim."
+        )
+
+    # 5. Execute processing (sync or async background task)
+    if sync:
+        res = chat_fsm.handle_video_submission(session_id=session_id, video_payloads=video_payloads)
+        if "error" in res:
+            raise HTTPException(status_code=400, detail=res["error"])
+        return res
+
+    task_data = video_task_runner.create_task(
+        session_id=session_id,
+        video_payloads=video_payloads,
+        sync=False
+    )
+
+    return {
+        "session_id": session_id,
+        "task_id": task_data["task_id"],
+        "status": "UPLOADED",
+        "message": f"Received {len(files)} video evidence file(s). Verification is processing in the background.",
+        "video_count": len(files),
+        "total_duration": round(total_duration, 2)
+    }
+
+@router.get("/video-status/{task_id}")
+def get_video_status(task_id: str):
+    """Retrieves asynchronous processing status and progress for a video verification task."""
+    status_info = video_task_runner.get_task_status(task_id)
+    if not status_info:
+        raise HTTPException(status_code=404, detail="Video verification task not found")
+    return status_info
+
+@router.get("/video-session-status/{session_id}")
+def get_session_video_status(session_id: str):
+    """Retrieves latest video verification task for a session."""
+    status_info = video_task_runner.get_session_task(session_id)
+    if not status_info:
+        raise HTTPException(status_code=404, detail="No video task found for session")
+    return status_info
+
 @router.get("/history/{session_id}")
 def get_chat_history(session_id: str):
     """Retrieves full conversation history and active state for a session."""
@@ -186,10 +311,10 @@ def escalate_to_human(payload: HandoverRequest):
         resolved_prod = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item")
         resolved_amt = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 0.0))
         claim_rec = db_manager.create_claim({
-            "customer_id": state.get("customer_id", "cust_100"),
-            "customer_email": state.get("customer_email", "customer@example.com"),
+            "customer_id": state.get("customer_id") or "cust_101",
+            "customer_email": state.get("customer_email") or "customer1@example.com",
             "product_name": resolved_prod,
-            "order_id": state.get("order_id", "ORD-UNKNOWN"),
+            "order_id": state.get("order_id") or "ORD-2026-100002",
             "defect_description": state.get("defect_description", payload.reason or "Escalated to specialist"),
             "image_url": state.get("image_url") or "/seed/product_images/DEFAULT/front_1.jpg",
             "fraud_score": 15,

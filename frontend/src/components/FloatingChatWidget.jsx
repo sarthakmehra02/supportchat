@@ -395,8 +395,9 @@ export const FloatingChatWidget = ({
                             <ChatInput
                                 onSend={handleSendMessage}
                                 disabled={isProcessing}
-                                showUploadOption={true}
-                                onTriggerUpload={() => setShowPhotoUploader(!showPhotoUploader)}
+                                showUploadOption={showPhotoUploader}
+                                onTriggerUpload={() => setShowPhotoUploader(prev => !prev)}
+                                onUploadPhoto={handleImageUpload}
                             />
                         </>
                     )}

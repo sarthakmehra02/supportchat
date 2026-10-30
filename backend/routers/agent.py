@@ -55,8 +55,8 @@ def get_agent_claims(
                 order_rec = db_manager.get_order(order_id) if order_id else None
                 new_claim = db_manager.create_claim({
                     "id": cid or f"clm_{sess_id[-8:]}",
-                    "customer_id": sess_data.get("customer_id", "cust_100"),
-                    "customer_email": sess_data.get("customer_email", "customer@example.com"),
+                    "customer_id": sess_data.get("customer_id") or "cust_101",
+                    "customer_email": sess_data.get("customer_email") or "customer1@example.com",
                     "product_name": sess_data.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item"),
                     "order_id": order_id,
                     "defect_description": sess_data.get("defect_description") or "Customer requested live specialist handover.",
@@ -91,14 +91,20 @@ def get_agent_claims(
             c["locked_agent_id"] = None
             c["locked_at"] = None
 
-    st = (status_filter or "flagged").lower()
+    # Always sort all claims newest first (by updated_at, created_at)
+    all_claims.sort(
+        key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""),
+        reverse=True
+    )
+
+    st = (status_filter or "flagged").strip().lower()
 
     if st in ["flagged", "in_review"]:
-        return [c for c in all_claims if c.get("status") in ["flagged", "in_review"]]
+        return [c for c in all_claims if str(c.get("status", "")).lower() in ["flagged", "in_review"]]
     elif st == "unassigned":
         return [
             c for c in all_claims 
-            if c.get("status") in ["flagged", "in_review"] 
+            if str(c.get("status", "")).lower() in ["flagged", "in_review"] 
             and not c.get("agent_id") 
             and c["id"] not in CLAIM_LOCKS
         ]
@@ -107,27 +113,27 @@ def get_agent_claims(
         return [
             c for c in all_claims 
             if (c.get("agent_id") == ag_id or CLAIM_LOCKS.get(c["id"], {}).get("agent_id") == ag_id)
-            and c.get("status") in ["flagged", "in_review", "awaiting_customer"]
+            and str(c.get("status", "")).lower() in ["flagged", "in_review", "awaiting_customer"]
         ]
-    elif st == "approved":
+    elif st in ["approved", "agent_approved", "auto_approved"]:
         return [
             c for c in all_claims 
-            if c.get("status") in ["approved", "agent_approved", "auto_approved"]
+            if str(c.get("status", "")).lower() in ["approved", "agent_approved", "auto_approved"]
         ]
-    elif st == "rejected":
+    elif st in ["rejected", "agent_rejected", "auto_rejected"]:
         return [
             c for c in all_claims 
-            if c.get("status") in ["rejected", "agent_rejected", "auto_rejected"]
+            if str(c.get("status", "")).lower() in ["rejected", "agent_rejected", "auto_rejected"]
         ]
     elif st == "resolved":
         return [
             c for c in all_claims 
-            if c.get("status") in ["approved", "agent_approved", "auto_approved", "rejected", "agent_rejected", "auto_rejected", "partially_refunded"]
+            if str(c.get("status", "")).lower() in ["approved", "agent_approved", "auto_approved", "rejected", "agent_rejected", "auto_rejected", "partially_refunded"]
         ]
     elif st == "all":
         return all_claims
 
-    return [c for c in all_claims if c.get("status") == st]
+    return [c for c in all_claims if str(c.get("status", "")).lower() == st]
 
 @router.post("/claims/{claim_id}/lock")
 def lock_claim(claim_id: str, payload: ClaimLockRequest):
@@ -255,6 +261,32 @@ def get_claim_chat_context(claim_id: str):
     lock_info = CLAIM_LOCKS.get(claim_id)
     if lock_info and not is_lock_active(lock_info):
         lock_info = None
+
+    # Enrich claim with video evidence if present
+    claim_videos = db_manager.get_claim_videos(claim_id)
+    if claim_videos:
+        claim["videos"] = claim_videos
+        all_frames = []
+        for cv in claim_videos:
+            frms = db_manager.get_claim_video_frames(cv["id"])
+            all_frames.extend(frms)
+        claim["video_frames"] = all_frames
+    else:
+        v_ev = claim.get("video_evidence", {})
+        if v_ev.get("videos_summary") and not claim.get("videos"):
+            claim["videos"] = v_ev["videos_summary"]
+        if v_ev.get("frames_summary") and not claim.get("video_frames"):
+            claim["video_frames"] = v_ev["frames_summary"]
+
+    video_verif = db_manager.get_video_verification(claim_id)
+    if video_verif and not claim.get("video_evidence"):
+        claim["video_evidence"] = {
+            "product_identity": video_verif.get("product_identity_assessment") or video_verif.get("product_identity", {}),
+            "ai_content_risk": video_verif.get("ai_detection_assessment") or video_verif.get("ai_content_risk", {}),
+            "video_consistency": video_verif.get("video_consistency_assessment") or video_verif.get("video_consistency", {}),
+            "evidence_confidence": video_verif.get("evidence_confidence", "medium"),
+            "summary": video_verif.get("summary", "")
+        }
 
     return {
         "claim_id": claim_id,

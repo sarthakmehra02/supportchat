@@ -85,11 +85,11 @@ class LLMService:
         }
 
         try:
-            with httpx.Client(timeout=10.0) as client:
+            with httpx.Client(timeout=6.0) as client:
                 resp = client.post(cls.NIM_API_URL, json=payload, headers=headers)
                 resp.raise_for_status()
                 data = resp.json()
-                content = data["choices"][0]["message"]["content"].strip()
+                content = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
                 return content
         except Exception as e:
             print(f"[LLMService] NIM call notice ({e}). Falling back.")
@@ -162,7 +162,7 @@ class LLMService:
     @classmethod
     def _fallback_extraction(cls, text: str, current_state: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
         """Deterministic heuristic extraction."""
-        lower = text.lower().strip()
+        lower = (text or "").lower().strip()
         is_remorse = cls.is_buyers_remorse(text)
 
         # Detect order ID pattern (e.g. ORD-12345, ORD-SW003, ORD-2026-100001)

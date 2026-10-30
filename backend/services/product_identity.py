@@ -2,6 +2,11 @@
 Layer 4: Product Identity Verification Service.
 Cross-verifies customer uploaded defect evidence against the 60 reference catalog photos
 (3 photos per SKU across 20 products) via perceptual hashing (pHash) and brand/category token matching.
+Supports both single-image evidence and multi-frame video evidence aggregation with
+strict false-positive prevention:
+- Single outlier frame mismatch does not trigger automatic counterfeit verdict.
+- Corroboration across independent unique frames required for mismatch confirmation.
+- Safe fail-closed / inconclusive handling for low-quality or degraded frames.
 """
 
 import os
@@ -47,7 +52,8 @@ class ProductIdentityService:
         expected_category: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Cross-checks evidence image against catalog references and category attributes.
+        Cross-checks single evidence image against catalog references and category attributes.
+        Preserves existing behavior 100%.
         """
         if not image_bytes:
             return {
@@ -105,6 +111,161 @@ class ProductIdentityService:
             "similarity_score": round(similarity, 3),
             "brand_verified": is_match,
             "flags": flags
+        }
+
+    def verify_multi_frame_identity(
+        self,
+        frame_items: List[Any],
+        expected_sku: Optional[str] = None,
+        expected_product_name: Optional[str] = None,
+        expected_category: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Aggregates product identity verification across 2-3 representative video frames.
+        Enforces false-positive prevention:
+        - Deduplicates identical frames so they are not counted as independent evidence.
+        - Does NOT reject/classify as counterfeit from a single outlier mismatched frame.
+        - Requires corroborated mismatch across multiple independent frames with consistent alternative SKU.
+        """
+        if not frame_items:
+            return {
+                "match": True,
+                "evaluated": False,
+                "confidence": "low",
+                "similarity_score": 0.5,
+                "brand_verified": True,
+                "flags": ["Inconclusive: No representative frames available for multi-frame identity check."],
+                "frame_results": []
+            }
+
+        frame_results = []
+        seen_phashes = []
+        mismatched_frames = []
+        matched_frames = []
+        all_similarities = []
+
+        for item in frame_items:
+            # Handle VideoFrameInfo object or dictionary
+            if hasattr(item, "frame_bytes"):
+                fb = item.frame_bytes
+                fid = item.frame_id
+                vid = item.video_id
+                ts = item.timestamp
+                ph = item.phash
+            elif isinstance(item, dict):
+                fb = item.get("frame_bytes")
+                fid = item.get("frame_id", "frm_unknown")
+                vid = item.get("video_id", "vid_unknown")
+                ts = item.get("timestamp", 0.0)
+                ph = item.get("phash", "")
+            else:
+                continue
+
+            if not fb:
+                continue
+
+            # Perceptual hash deduplication across frames to avoid double-counting
+            if ph:
+                try:
+                    curr_h = imagehash.hex_to_hash(ph)
+                    is_dup = False
+                    for prev_h in seen_phashes:
+                        if (curr_h - prev_h) <= 4:
+                            is_dup = True
+                            break
+                    if is_dup:
+                        continue
+                    seen_phashes.append(curr_h)
+                except Exception:
+                    pass
+
+            single_res = self.verify_product_identity(
+                image_bytes=fb,
+                expected_sku=expected_sku,
+                expected_product_name=expected_product_name,
+                expected_category=expected_category
+            )
+
+            frame_entry = {
+                "frame_id": fid,
+                "video_id": vid,
+                "timestamp": ts,
+                "match": single_res.get("match", True),
+                "closest_sku": single_res.get("closest_catalog_sku"),
+                "min_distance": single_res.get("min_distance"),
+                "similarity_score": single_res.get("similarity_score", 0.0),
+                "flags": single_res.get("flags", [])
+            }
+            frame_results.append(frame_entry)
+            all_similarities.append(single_res.get("similarity_score", 0.0))
+
+            if single_res.get("match") is False:
+                mismatched_frames.append(frame_entry)
+            else:
+                matched_frames.append(frame_entry)
+
+        if not frame_results:
+            return {
+                "match": True,
+                "evaluated": False,
+                "confidence": "low",
+                "similarity_score": 0.5,
+                "brand_verified": True,
+                "flags": ["Inconclusive: All candidate frames unreadable or redundant."],
+                "frame_results": []
+            }
+
+        avg_similarity = round(float(sum(all_similarities) / len(all_similarities)), 3)
+        flags: List[str] = []
+
+        # ── Aggregation Logic with False-Positive Prevention ──
+        total_unique_frames = len(frame_results)
+        mismatch_count = len(mismatched_frames)
+
+        if mismatch_count == 0:
+            overall_match = True
+            confidence = "high" if total_unique_frames >= 2 else "medium"
+        elif mismatch_count == 1 and total_unique_frames > 1:
+            # Outlier mismatch on a single frame (e.g. angle, lighting, occlusion)
+            # DO NOT auto-reject: Pass with advisory note or human review trigger
+            overall_match = True
+            confidence = "medium"
+            mf = mismatched_frames[0]
+            flags.append(
+                f"Advisory: Outlier angle at t={mf['timestamp']}s matched catalog item {mf['closest_sku']}, "
+                f"but remaining {len(matched_frames)} frame(s) verify consistent with order."
+            )
+        else:
+            # Multiple frames mismatch: Check if they corroborate the SAME alternative product
+            mismatched_skus = [f["closest_sku"] for f in mismatched_frames if f.get("closest_sku")]
+            from collections import Counter
+            sku_counts = Counter(mismatched_skus)
+            most_common_sku, most_common_freq = sku_counts.most_common(1)[0] if sku_counts else (None, 0)
+
+            if most_common_freq >= 2 or (total_unique_frames == 1 and mismatch_count == 1):
+                overall_match = False
+                confidence = "high" if most_common_freq >= 2 else "medium"
+                other_p = next((p for p in PRODUCTS_CATALOG if p["sku"] == most_common_sku), None)
+                other_name = other_p["name"] if other_p else most_common_sku
+                flags.append(
+                    f"Product Identity Mismatch: Corroborated across {most_common_freq} video frames matching "
+                    f"catalog item '{other_name}' (SKU: {most_common_sku}) instead of order SKU {expected_sku}"
+                )
+            else:
+                # Frames disagree on which product it is -> inconclusive, require human review
+                overall_match = True
+                confidence = "low"
+                flags.append("Inconclusive: Frame angles show divergent catalog distance metrics. Escalated to specialist.")
+
+        return {
+            "match": overall_match,
+            "confidence": confidence,
+            "similarity_score": avg_similarity,
+            "brand_verified": overall_match,
+            "total_frames_analyzed": total_unique_frames,
+            "mismatch_count": mismatch_count,
+            "flags": flags,
+            "frame_results": frame_results
         }
 
 product_identity_service = ProductIdentityService()

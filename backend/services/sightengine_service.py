@@ -59,7 +59,7 @@ class SightengineService:
 
             try:
                 print(f"[SightengineService] Calling Sightengine account #{idx + 1} ({api_user[:4]}***)...")
-                with httpx.Client(timeout=15.0) as client:
+                with httpx.Client(timeout=8.0) as client:
                     if image_bytes and len(image_bytes) > 0:
                         files = {"media": ("uploaded_image.jpg", image_bytes, "image/jpeg")}
                         response = client.post(cls.API_URL, data=params, files=files)
@@ -105,6 +105,9 @@ class SightengineService:
             except Exception as e:
                 last_error = f"Exception on account #{idx + 1}: {e}"
                 print(f"[SightengineService] {last_error}")
+                if "getaddrinfo failed" in str(e).lower() or isinstance(e, (httpx.ConnectError, httpx.NetworkError)):
+                    # Network unavailable or sandboxed: do not loop over remaining accounts
+                    break
 
         # If all accounts failed, return fail-closed UNKNOWN
         return {

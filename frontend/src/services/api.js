@@ -28,13 +28,14 @@ async function getAuthHeaders(extraHeaders = {}) {
 
 export const api = {
     // ── Chat Endpoints ─────────────────────────────────────────────────────────
-    async startChat(customerId, customerEmail, orderId = null, productName = null, orderAmount = null) {
+    async startChat(customerId, customerEmail, orderId = null, productName = null, orderAmount = null, reset = false) {
         const payload = {
             customer_id: customerId,
             customer_email: customerEmail,
             order_id: orderId,
             product_name: productName,
-            order_amount: orderAmount
+            order_amount: orderAmount,
+            reset: Boolean(reset)
         };
         const res = await fetch(`${API_BASE}/chat/start`, {
             method: 'POST',
@@ -52,6 +53,43 @@ export const api = {
             body: JSON.stringify({ session_id: sessionId, message })
         });
         if (!res.ok) throw new Error('Failed to send message');
+        return res.json();
+    },
+
+    async uploadVideos(sessionId, files, sync = false) {
+        const formData = new FormData();
+        formData.append('session_id', sessionId);
+        if (sync) {
+            formData.append('sync', 'true');
+        }
+        for (const file of files) {
+            formData.append('files', file);
+        }
+
+        const res = await fetch(`${API_BASE}/chat/upload-video`, {
+            method: 'POST',
+            body: formData
+        });
+        if (!res.ok) {
+            let errorText = 'Failed to upload video evidence';
+            try {
+                const errData = await res.json();
+                errorText = errData.detail || errorText;
+            } catch (_) {}
+            throw new Error(errorText);
+        }
+        return res.json();
+    },
+
+    async getVideoStatus(taskId) {
+        const res = await fetch(`${API_BASE}/chat/video-status/${encodeURIComponent(taskId)}`);
+        if (!res.ok) throw new Error('Failed to retrieve video verification status');
+        return res.json();
+    },
+
+    async getSessionVideoStatus(sessionId) {
+        const res = await fetch(`${API_BASE}/chat/video-session-status/${encodeURIComponent(sessionId)}`);
+        if (!res.ok) throw new Error('Failed to retrieve session video status');
         return res.json();
     },
 

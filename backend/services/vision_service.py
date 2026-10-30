@@ -147,11 +147,11 @@ class VisionService:
         parsed_dict = None
 
         try:
-            with httpx.Client(timeout=45.0) as client:
+            with httpx.Client(timeout=8.0) as client:
                 res = client.post(cls.NIM_API_URL, json=payload, headers=headers)
                 res.raise_for_status()
                 data = res.json()
-                raw_output = data["choices"][0]["message"]["content"].strip()
+                raw_output = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
 
             # Parse with Pydantic
             clean_json = raw_output
@@ -257,6 +257,8 @@ class VisionService:
             "is_likely_ai_generated": False,
             "confidence": "low",
             "reasoning": f"Fail-closed: {reason}",
+            "raw_decision": parsed,
+            "parse_ok": False,
             "flags": [f"Visual Inspection Fail-Closed: {reason}. Enqueued for human review."],
             "lighting_score": 20,
             "texture_score": 20,

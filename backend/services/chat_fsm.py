@@ -36,15 +36,16 @@ class ChatFSM:
         customer_email: Optional[str] = None,
         order_id: Optional[str] = None,
         product_name: Optional[str] = None,
-        order_amount: Optional[float] = None
+        order_amount: Optional[float] = None,
+        reset: bool = False
     ) -> Dict[str, Any]:
         """
-        Initializes a chat session. If order_id / item is provided upfront (e.g. from
-        an order card 'Report a Problem' button), pre-binds and fast-tracks to COLLECT_DEFECT.
+        Initializes or resumes a chat session. If order_id has an existing claim
+        or active session and reset=False, restores existing transcript and state to prevent
+        data loss.
         """
-        session_id = f"sess_{uuid.uuid4().hex[:12]}"
-        cid = customer_id or f"cust_{uuid.uuid4().hex[:8]}"
-        email = customer_email or f"{cid}@example.com"
+        cid = customer_id or "cust_101"
+        email = customer_email or "customer1@example.com"
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
         initial_state = "GREETING"
@@ -60,6 +61,69 @@ class ChatFSM:
                 bound_amount = order_info.get("amount", bound_amount)
                 initial_state = "COLLECT_DEFECT"
 
+            # Check if claim already exists for this order to resume session and history
+            if not reset:
+                clean_target_oid = str(initial_order or order_id or "").strip().upper()
+                all_claims = db_manager.get_all_claims(status="all")
+                # Sort newest first so latest user submission takes precedence over initial seed records
+                sorted_claims = sorted(
+                    all_claims,
+                    key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""),
+                    reverse=True
+                )
+                matching_claim = None
+                for c in sorted_claims:
+                    c_oid = str(c.get("order_id") or "").strip().upper()
+                    if c_oid and c_oid == clean_target_oid:
+                        matching_claim = c
+                        break
+
+                if matching_claim:
+                    sess_id = matching_claim.get("session_id") or f"sess_{matching_claim['id']}"
+                    existing_state = session_store.get_session(sess_id)
+                    claim_status = matching_claim.get("status", "flagged")
+                    claim_msgs = matching_claim.get("messages") or []
+                    if not claim_msgs and existing_state and existing_state.get("messages"):
+                        claim_msgs = existing_state["messages"]
+                    if not claim_msgs:
+                        claim_msgs = [
+                            {"sender": "customer", "text": matching_claim.get("defect_description", "Defect reported with video evidence."), "timestamp": matching_claim.get("created_at", now)},
+                            {"sender": "bot", "text": matching_claim.get("resolution") or "Your claim has been recorded and is currently under review.", "timestamp": matching_claim.get("updated_at", now)}
+                        ]
+
+                    curr_st = "ESCALATED" if claim_status in ["flagged", "in_review"] else (
+                        "RESOLUTION" if claim_status in ["approved", "auto_approved", "agent_approved", "rejected", "auto_rejected", "agent_rejected"] else "REQUEST_PHOTO"
+                    )
+                    curr_mode = "human" if claim_status in ["flagged", "in_review"] else "bot"
+
+                    restored_state = {
+                        "session_id": sess_id,
+                        "customer_id": matching_claim.get("customer_id") or cid,
+                        "customer_email": matching_claim.get("customer_email") or email,
+                        "current_state": curr_st,
+                        "mode": curr_mode,
+                        "order_id": matching_claim.get("order_id") or initial_order,
+                        "product_name": matching_claim.get("product_name") or bound_product,
+                        "order_amount": float(matching_claim.get("refund_amount", bound_amount)),
+                        "defect_description": matching_claim.get("defect_description"),
+                        "taxonomy": None,
+                        "image_url": matching_claim.get("image_url"),
+                        "claim_id": matching_claim["id"],
+                        "status": claim_status,
+                        "resolution": matching_claim.get("resolution"),
+                        "handover_brief": matching_claim.get("handover_brief"),
+                        "messages": claim_msgs
+                    }
+                    session_store.set_session(sess_id, restored_state)
+                    return restored_state
+
+                # Check if an active session exists in memory for this order
+                for sess_k, s in list(session_store.memory_store.items()):
+                    s_oid = str(s.get("order_id") or "").strip().upper()
+                    if s_oid and s_oid == clean_target_oid and s.get("messages"):
+                        return s
+
+        session_id = f"sess_{uuid.uuid4().hex[:12]}"
         greeting = (
             f"Hello! I am your Claims Assistant. I see you'd like to report an issue with **{bound_product}** (`{initial_order}`).\n\n"
             f"Please describe the defect or issue you experienced in detail."
@@ -108,7 +172,7 @@ class ChatFSM:
                 "bot_message": "Session expired or not found. Please start a new session."
             }
 
-        user_text = text.strip()
+        user_text = (text or "").strip()
         current_state = state.get("current_state", "GREETING")
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -121,9 +185,30 @@ class ChatFSM:
 
         # Check if conversation is in live HUMAN mode
         if state.get("mode") == "human":
-            # In human mode, sync live message to claim in db_manager so agent sees it instantly
-            if state.get("claim_id"):
+            # Ensure claim exists in DB so it immediately appears in Agent and Customer portals
+            if not state.get("claim_id"):
+                order_rec = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+                resolved_product = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Sony WH-1000XM5 Wireless Headphones")
+                resolved_amount = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 29990.0))
+                claim_rec = db_manager.create_claim({
+                    "customer_id": state.get("customer_id") or "cust_101",
+                    "customer_email": state.get("customer_email") or "customer1@example.com",
+                    "product_name": resolved_product,
+                    "order_id": state.get("order_id") or "ORD-2026-100002",
+                    "defect_description": (state.get("defect_description") or "").strip() or user_text or "Customer complaint requiring specialist review.",
+                    "image_url": state.get("image_url") or "/seed/product_images/ELEC-SONY-XM5/front_1.jpg",
+                    "fraud_score": 15,
+                    "fraud_flags": ["Customer inquiry/complaint escalated to specialist"],
+                    "status": "flagged",
+                    "resolution": "Transferred to live agent specialist for manual review.",
+                    "refund_amount": resolved_amount,
+                    "session_id": session_id,
+                    "messages": state.get("messages", [])
+                })
+                state["claim_id"] = claim_rec["id"]
+            else:
                 db_manager.update_claim(state["claim_id"], {"messages": state["messages"]})
+
             session_store.set_session(session_id, state)
             return {
                 "session_id": session_id,
@@ -176,10 +261,10 @@ class ChatFSM:
                 resolved_product = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item")
                 resolved_amount = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 0.0))
                 claim_rec = db_manager.create_claim({
-                    "customer_id": state.get("customer_id", "cust_100"),
-                    "customer_email": state.get("customer_email", "customer@example.com"),
+                    "customer_id": state.get("customer_id") or "cust_101",
+                    "customer_email": state.get("customer_email") or "customer1@example.com",
                     "product_name": resolved_product,
-                    "order_id": state.get("order_id", "ORD-UNKNOWN"),
+                    "order_id": state.get("order_id") or "ORD-2026-100002",
                     "defect_description": state.get("defect_description") or user_text or "Customer requested live specialist handover.",
                     "image_url": state.get("image_url") or "/seed/product_images/DEFAULT/front_1.jpg",
                     "fraud_score": 15,
@@ -258,17 +343,19 @@ class ChatFSM:
                 # Create rejected claim record
                 claim = db_manager.create_claim({
                     "id": f"clm_{uuid.uuid4().hex[:8]}",
-                    "customer_id": state.get("customer_id", "cust_100"),
-                    "customer_email": state.get("customer_email", "user@example.com"),
-                    "product_name": state.get("product_name", "Purchased Item"),
-                    "order_id": state.get("order_id", "ORD-UNKNOWN"),
+                    "customer_id": state.get("customer_id") or "cust_101",
+                    "customer_email": state.get("customer_email") or "customer1@example.com",
+                    "product_name": state.get("product_name") or "Purchased Item",
+                    "order_id": state.get("order_id") or "ORD-2026-100002",
                     "defect_description": user_text,
                     "image_url": "N/A - Ineligible",
                     "fraud_score": 100,
                     "fraud_flags": ["Buyer's remorse / change of mind ineligible"],
                     "status": "auto_rejected",
                     "resolution": "Auto-declined: Ineligible defect reason (change of mind).",
-                    "refund_amount": 0.0
+                    "refund_amount": 0.0,
+                    "session_id": session_id,
+                    "messages": list(state.get("messages", []))
                 })
                 state["claim_id"] = claim["id"]
             else:
@@ -278,13 +365,44 @@ class ChatFSM:
                 state["current_state"] = next_state
                 bot_reply = (
                     f"Thank you for reporting this issue ({tax.get('description', 'Defect identified')}). "
-                    f"To verify your claim, please upload a clear photo of the product defect using the uploader below."
+                    f"To verify your claim, please upload a clear video (≤6s) or photo of the product defect using the uploader below."
                 )
+
+                # Persist claim in database immediately so it shows in Customer Claims & Agent Portal
+                order_rec = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+                resolved_product = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item")
+                resolved_amount = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 0.0))
+                cid = state.get("customer_id") or "cust_101"
+                email = state.get("customer_email") or "customer1@example.com"
+                oid = state.get("order_id") or "ORD-2026-100002"
+
+                if not state.get("claim_id"):
+                    claim_rec = db_manager.create_claim({
+                        "customer_id": cid,
+                        "customer_email": email,
+                        "product_name": resolved_product,
+                        "order_id": oid,
+                        "defect_description": user_text,
+                        "image_url": "/seed/product_images/DEFAULT/front_1.jpg",
+                        "fraud_score": 15,
+                        "fraud_flags": [f"Defect reported: {tax.get('description', 'Physical defect')}"],
+                        "status": "flagged",
+                        "resolution": "Defect complaint logged. Case queued for evidence verification.",
+                        "refund_amount": resolved_amount,
+                        "session_id": session_id,
+                        "messages": list(state.get("messages", []))
+                    })
+                    state["claim_id"] = claim_rec["id"]
+                else:
+                    db_manager.update_claim(state["claim_id"], {
+                        "defect_description": user_text,
+                        "messages": list(state.get("messages", []))
+                    })
 
         elif current_state == "REQUEST_PHOTO":
             bot_reply = (
-                "We still need photographic evidence to verify the damage on your item. "
-                "Please upload a photo using the file uploader below to proceed."
+                "We still need photographic or video evidence to verify the damage on your item. "
+                "Please upload a video (≤6s) or photo using the file uploader below to proceed."
             )
 
         elif current_state in ["RESOLUTION", "ESCALATED"]:
@@ -296,6 +414,9 @@ class ChatFSM:
             "text": bot_reply,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
         })
+
+        if state.get("claim_id"):
+            db_manager.update_claim(state["claim_id"], {"messages": state["messages"]})
 
         session_store.set_session(session_id, state)
 
@@ -468,6 +589,215 @@ class ChatFSM:
             "mode": state.get("mode", "bot"),
             "bot_message": bot_message,
             "fraud_results": fraud_results,
+            "policy_results": policy_results,
+            "handover_brief": state.get("handover_brief")
+        }
+
+
+    @classmethod
+    def handle_video_submission(
+        cls,
+        session_id: str,
+        video_payloads: List[Tuple[bytes, str]],
+        image_bytes: Optional[bytes] = None
+    ) -> Dict[str, Any]:
+        """
+        Executes multi-video evidence verification across uploaded videos,
+        applies Decision Matrix, transitions FSM to RESOLUTION or ESCALATED,
+        persists video and frame records, and generates AI handover brief if flagged.
+        """
+        state = session_store.get_session(session_id)
+        if not state:
+            return {"error": "Session not found"}
+
+        state["current_state"] = "VERIFYING"
+
+        # 1. Evaluate Multi-Video Decision Matrix Pipeline
+        order_info = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+        cat = order_info.get("product_category", "") if order_info else ""
+        raw_amt = (order_info.get("amount") if order_info else None) or state.get("order_amount")
+        try:
+            amt = float(raw_amt) if (raw_amt is not None and float(raw_amt) > 0) else 14999.0
+        except Exception:
+            amt = 14999.0
+        sku = order_info.get("sku") if order_info else None
+        prod_name = (order_info.get("product_name") if order_info else None) or state.get("product_name", "Sony WH-1000XM5 Wireless Headphones")
+        p_date = order_info.get("purchase_date") if order_info else None
+        
+        # When customer attaches video directly, treat as physical defect shown in video
+        defect_desc = (state.get("defect_description") or "").strip() or "Defect reported with video evidence"
+        state["defect_description"] = defect_desc
+
+        # Record customer's video evidence submission into conversation transcript
+        state["messages"].append({
+            "sender": "customer",
+            "text": f"Attached {len(video_payloads)} defect evidence video(s) for verification.",
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+        })
+
+        eval_res = fraud_pipeline.evaluate_video_claim(
+            video_payloads=video_payloads,
+            image_bytes=image_bytes,
+            customer_id=state.get("customer_id", "cust_100"),
+            order_id=state.get("order_id", "ORD-12345"),
+            expected_product=prod_name,
+            expected_sku=sku,
+            expected_category=cat,
+            defect_description=defect_desc,
+            claimed_amount=amt,
+            purchase_date=p_date
+        )
+
+        fraud_status = eval_res["status"]
+        policy_results = eval_res.get("policy_check", {})
+
+        # Low value instant refund check
+        policies = db_manager.get_policies()
+        low_val_threshold = float(policies.get("low_value_auto_refund_threshold", 400.0))
+        max_claims_allowed = int(policies.get("max_allowed_claims_for_auto_refund", 2))
+        cust_id = state.get("customer_id", "cust_100")
+        prior_claims_count = db_manager.get_customer_approved_claims_count(cust_id)
+        claim_history_good = (prior_claims_count <= max_claims_allowed)
+        is_low_value = (amt <= low_val_threshold)
+        low_val_auto_approved = False
+
+        if is_low_value:
+            if claim_history_good and fraud_status != "auto_rejected":
+                fraud_status = "auto_approved"
+                low_val_auto_approved = True
+            elif not claim_history_good and fraud_status == "auto_approved":
+                fraud_status = "flagged"
+
+        bot_message = ""
+        resolution_text = ""
+        next_state = "RESOLUTION"
+
+        if fraud_status == "auto_approved":
+            if low_val_auto_approved or (is_low_value and claim_history_good):
+                resolution_text = f"Instant refund approved: order amount ₹{amt:,.2f} is within ₹{low_val_threshold:,.0f} low-value threshold and customer claim history is clean ({prior_claims_count} prior claims)."
+                bot_message = f"✅ **Instant Refund Approved!** Your video evidence and clean claim history qualify for immediate reimbursement of ₹{amt:,.2f}."
+            else:
+                resolution_text = "Claim auto-approved: Multi-video evidence passed all physical defect and authenticity checks."
+                bot_message = f"Great news! Your video evidence has been verified and your claim is approved. You will receive a refund of ₹{amt:,.2f} within 3-5 business days."
+            next_state = "RESOLUTION"
+        elif fraud_status == "auto_rejected":
+            reason_codes = eval_res.get("reason_codes", [])
+            if "OUTSIDE_REFUND_WINDOW" in reason_codes:
+                days = policy_results.get("days_since_purchase", 35)
+                max_days = policy_results.get("max_allowed_days", 30)
+                resolution_text = f"Claim declined: Purchase delivered {days} days ago, exceeding the {max_days}-day return policy window."
+                bot_message = f"Your return claim could not be approved because your order was delivered {days} days ago, which exceeds our {max_days}-day return policy window."
+            elif "INELIGIBLE_DEFECT_REASON" in reason_codes:
+                resolution_text = "Claim declined: Defect reason does not qualify under standard return policy."
+                bot_message = "Your return claim could not be approved because the reported reason does not qualify under our standard return policy."
+            elif "CATALOG_IDENTITY_MISMATCH" in reason_codes:
+                resolution_text = "Claim auto-rejected: Product shown in video does not match the purchased item across multiple angles."
+                bot_message = "Your claim was declined because the item shown across the uploaded video angles does not match the product in your order."
+            elif "HIGH_CONFIDENCE_AI_GENERATED" in reason_codes:
+                resolution_text = "Claim auto-rejected: Video evidence exhibits high indicators of synthetic generation or manipulation."
+                bot_message = "Your claim was declined because the submitted video evidence contains high indicators of digital alteration or synthetic generation."
+            else:
+                flags_msg = eval_res.get("flags", ["Policy verification requirements not met"])
+                resolution_text = f"Claim auto-rejected: {flags_msg[0]}"
+                bot_message = f"Your claim could not be approved based on our return policy: {flags_msg[0]}"
+            next_state = "RESOLUTION"
+        else:
+            fraud_status = "flagged"
+            next_state = "ESCALATED"
+            state["mode"] = "human"
+            resolution_text = "Claim routed to specialist for manual video inspection."
+            bot_message = (
+                f"Thank you for uploading {len(video_payloads)} video evidence file(s). "
+                f"Your case has been transferred to a Support Specialist for detailed review in the agent portal."
+            )
+
+        # Append bot resolution message to conversation transcript
+        state["messages"].append({
+            "sender": "bot",
+            "text": bot_message,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+        })
+
+        frames_summary = eval_res.get("frames_summary", [])
+        videos_summary = eval_res.get("videos_summary", [])
+        first_frame_url = "/seed/product_images/DEFAULT/front_1.jpg"
+        if frames_summary:
+            first_frame_url = frames_summary[0].get("storage_path") or frames_summary[0].get("preview_url") or first_frame_url
+
+        # Create or update claim in DB
+        claim_id = state.get("claim_id") or f"clm_{uuid.uuid4().hex[:8]}"
+        claim_data = {
+            "id": claim_id,
+            "customer_id": state.get("customer_id") or "cust_101",
+            "customer_email": state.get("customer_email") or "customer1@example.com",
+            "product_name": prod_name,
+            "order_id": state.get("order_id") or "ORD-2026-100002",
+            "defect_description": state.get("defect_description", "Defect reported with video evidence"),
+            "image_url": first_frame_url,
+            "exif_data": eval_res.get("exif_data", {}),
+            "vision_analysis": eval_res.get("vision_analysis", {}),
+            "fraud_score": eval_res.get("fraud_score", 0),
+            "fraud_flags": eval_res.get("flags", []),
+            "status": fraud_status,
+            "resolution": resolution_text,
+            "refund_amount": amt,
+            "policy_check": policy_results,
+            "session_id": session_id,
+            "messages": list(state.get("messages", [])),
+            "video_evidence": {
+                "product_identity": eval_res.get("product_identity", {}),
+                "ai_content_risk": eval_res.get("ai_content_risk", {}),
+                "video_consistency": eval_res.get("video_consistency", {}),
+                "evidence_confidence": eval_res.get("evidence_confidence", "medium"),
+                "videos_summary": videos_summary,
+                "frames_summary": frames_summary
+            }
+        }
+        
+        if state.get("claim_id") and db_manager.get_claim(state["claim_id"]):
+            claim_rec = db_manager.update_claim(state["claim_id"], claim_data)
+        else:
+            claim_rec = db_manager.create_claim(claim_data)
+
+        state["claim_id"] = claim_rec["id"]
+        state["current_state"] = next_state
+
+        # Persist video records and frame records in db_manager
+        for v in videos_summary:
+            db_manager.save_claim_video({
+                "id": v.get("video_id"),
+                "claim_id": claim_rec["id"],
+                "customer_id": state.get("customer_id", "cust_100"),
+                "original_filename": v.get("filename"),
+                "file_size": v.get("file_size"),
+                "duration": v.get("duration"),
+                "mime_type": v.get("mime_type"),
+                "width": v.get("width"),
+                "height": v.get("height"),
+                "storage_path": v.get("storage_path"),
+                "preview_url": v.get("preview_url") or v.get("storage_path"),
+                "status": "COMPLETED"
+            })
+            matching_frames = [f for f in frames_summary if f.get("video_id") == v.get("video_id")]
+            db_manager.save_claim_video_frames(v.get("video_id"), matching_frames)
+
+        db_manager.save_video_verification(claim_rec["id"], eval_res)
+
+        # Handover brief if escalated
+        if next_state == "ESCALATED":
+            brief = llm_service.generate_handover_brief(claim_data, state.get("messages", []))
+            state["handover_brief"] = brief
+
+        session_store.set_session(session_id, state)
+
+        return {
+            "session_id": session_id,
+            "claim_id": claim_rec["id"],
+            "status": fraud_status,
+            "current_state": next_state,
+            "mode": state.get("mode", "bot"),
+            "bot_message": bot_message,
+            "fraud_results": eval_res,
             "policy_results": policy_results,
             "handover_brief": state.get("handover_brief")
         }

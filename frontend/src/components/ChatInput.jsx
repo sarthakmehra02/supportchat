@@ -1,8 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Send, Paperclip, Loader2 } from 'lucide-react';
 
-export const ChatInput = ({ onSend, disabled, showUploadOption, onTriggerUpload }) => {
+export const ChatInput = ({
+    onSend,
+    disabled,
+    showUploadOption,
+    onTriggerUpload,
+    onUploadVideos,
+    onUploadPhoto
+}) => {
     const [input, setInput] = useState('');
+    const fileInputRef = useRef(null);
 
     const handleSubmit = (e) => {
         e.preventDefault();
@@ -18,23 +26,73 @@ export const ChatInput = ({ onSend, disabled, showUploadOption, onTriggerUpload 
         }
     };
 
+    const handleAttachmentClick = (e) => {
+        if (disabled) {
+            e.preventDefault();
+            return;
+        }
+
+        // Notify parent to reveal/scroll Evidence Box if present
+        if (onTriggerUpload) {
+            try {
+                onTriggerUpload();
+            } catch (_) {}
+        }
+    };
+
+    const handleFileChange = (e) => {
+        if (!e.target.files || e.target.files.length === 0) return;
+        const files = Array.from(e.target.files);
+        // Reset input value so selecting the same file again triggers onChange
+        e.target.value = '';
+
+        const videoFiles = files.filter(f => f.type.startsWith('video/') || f.name.match(/\.(mp4|mov)$/i));
+        const imageFiles = files.filter(f => f.type.startsWith('image/') || f.name.match(/\.(jpe?g|png|webp)$/i));
+
+        if (videoFiles.length > 0 && onUploadVideos) {
+            onUploadVideos(videoFiles);
+        } else if (imageFiles.length > 0 && onUploadPhoto) {
+            onUploadPhoto(imageFiles[0]);
+        } else if (files.length > 0) {
+            if (files[0].name.match(/\.(mp4|mov)$/i) && onUploadVideos) {
+                onUploadVideos([files[0]]);
+            } else if (onUploadPhoto) {
+                onUploadPhoto(files[0]);
+            }
+        }
+    };
+
     return (
-        <div className="px-4 md:px-6 py-3.5 bg-surface border-t border-slate-border">
+        <div className="relative px-4 md:px-6 py-3.5 bg-surface border-t border-slate-border">
+            {/* Native file input bound to attachment label */}
+            <input
+                id="chat-native-file-input"
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,video/quicktime,video/*,image/jpeg,image/png,image/webp,image/*"
+                multiple
+                disabled={disabled}
+                className="hidden"
+                onChange={handleFileChange}
+            />
+
             <form onSubmit={handleSubmit} className="flex items-end gap-2.5">
-                {/* Attachment button */}
-                <button
-                    type="button"
-                    onClick={showUploadOption ? onTriggerUpload : undefined}
-                    disabled={disabled || !showUploadOption}
-                    title={showUploadOption ? 'Upload defect photo' : 'Defect photo upload enabled when requested'}
-                    className={`p-2 rounded-md border transition-colors shrink-0 ${
-                        showUploadOption
-                            ? 'border-verify-teal text-verify-teal bg-verify-teal-light hover:bg-verify-teal hover:text-white'
-                            : 'border-slate-border text-slate/40 cursor-not-allowed bg-paper'
+                {/* Native Attachment Label Button — 100% reliable OS file dialog trigger */}
+                <label
+                    htmlFor="chat-native-file-input"
+                    onClick={handleAttachmentClick}
+                    title="Attach defect video (≤ 6s) or photo evidence"
+                    aria-label="Attach defect video or photo evidence"
+                    className={`p-2 rounded-md border transition-colors shrink-0 cursor-pointer select-none inline-flex items-center justify-center ${
+                        disabled
+                            ? 'opacity-40 pointer-events-none cursor-not-allowed border-slate-border text-slate bg-paper'
+                            : showUploadOption
+                            ? 'border-verify-teal text-white bg-verify-teal hover:bg-verify-teal-hover shadow-sm'
+                            : 'border-slate-border text-slate hover:text-verify-teal hover:border-verify-teal hover:bg-paper bg-surface'
                     }`}
                 >
                     <Paperclip className="w-4 h-4" />
-                </button>
+                </label>
 
                 {/* Text Input */}
                 <div className="flex-1 relative">
@@ -58,7 +116,7 @@ export const ChatInput = ({ onSend, disabled, showUploadOption, onTriggerUpload 
                 <button
                     type="submit"
                     disabled={!input.trim() || disabled}
-                    className="p-2 rounded-md bg-verify-teal hover:bg-verify-teal-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                    className="p-2 rounded-md bg-verify-teal hover:bg-verify-teal-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0 cursor-pointer"
                 >
                     {disabled
                         ? <Loader2 className="w-4 h-4 animate-spin" />

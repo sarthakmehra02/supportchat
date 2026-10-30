@@ -27,6 +27,7 @@ class StartSessionRequest(BaseModel):
     order_id: Optional[str] = None
     product_name: Optional[str] = None
     order_amount: Optional[float] = None
+    reset: Optional[bool] = False
 
 class SendMessageRequest(BaseModel):
     session_id: str
@@ -39,6 +40,7 @@ class SendMessageResponse(BaseModel):
     mode: Optional[str] = "bot"
     claim_id: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+    messages: Optional[List[Dict[str, Any]]] = None
 
 class AgentMessageRequest(BaseModel):
     session_id: str

@@ -58,7 +58,7 @@ class NLTKIntentClassifier:
 
     @staticmethod
     def classify_input(text: str) -> dict:
-        text_clean = text.lower().strip()
+        text_clean = (text or "").lower().strip()
         words = re.findall(r'\b\w+\b', text_clean)
 
         # 1. NLTK Tokenization if available

@@ -2,11 +2,11 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 
 class ClaimBase(BaseModel):
-    customer_id: str
-    customer_email: str
-    product_name: str
-    order_id: str
-    defect_description: str
+    customer_id: Optional[str] = "cust_101"
+    customer_email: Optional[str] = "customer1@example.com"
+    product_name: Optional[str] = "Purchased Item"
+    order_id: Optional[str] = "ORD-2026-100002"
+    defect_description: Optional[str] = "Defect reported"
     refund_amount: Optional[float] = 0.0
 
 class ClaimCreate(ClaimBase):
@@ -27,8 +27,11 @@ class ClaimResponse(ClaimBase):
     image_url: Optional[str] = None
     exif_data: Optional[Dict[str, Any]] = None
     vision_analysis: Optional[Dict[str, Any]] = None
-    fraud_score: int = 0
-    fraud_flags: List[str] = []
+    video_evidence: Optional[Dict[str, Any]] = None
+    videos: Optional[List[Dict[str, Any]]] = None
+    video_frames: Optional[List[Dict[str, Any]]] = None
+    fraud_score: Optional[int] = 0
+    fraud_flags: Optional[List[str]] = []
     status: str = "pending"
     resolution: Optional[str] = None
     policy_check: Optional[Dict[str, Any]] = None
@@ -38,7 +41,11 @@ class ClaimResponse(ClaimBase):
     agent_id: Optional[str] = None
     agent_notes: Optional[str] = None
     locked_by: Optional[str] = None
+    locked_agent_id: Optional[str] = None
     locked_at: Optional[str] = None
+    messages: Optional[List[Dict[str, Any]]] = None
+    handover_brief: Optional[str] = None
 
     class Config:
         from_attributes = True
+        extra = "allow"

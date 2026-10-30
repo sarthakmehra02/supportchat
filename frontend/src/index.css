@@ -86,23 +86,49 @@
   border: 1px solid rgba(184, 134, 11, 0.25);
 }
 
-/* Custom Scrollbars */
+/* Custom Scrollbars - Visible and easy to grab */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #F7F5F0;
+  background: #F0EDE6;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(91, 101, 99, 0.25);
-  border-radius: 3px;
+  background: #A3A8A5;
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(91, 101, 99, 0.40);
+  background: #1F6F64;
+}
+
+/* Prominent Vertical Scrollbar Slider */
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #1F6F64 #E5E1D8;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: #E5E1D8;
+  border-radius: 5px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #1F6F64;
+  border-radius: 5px;
+  border: 2px solid #E5E1D8;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #16534B;
 }
 
 /* Focus ring - clean and muted */

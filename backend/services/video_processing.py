@@ -1,0 +1,801 @@
+"""
+Video Processing Service for Multi-Video Evidence Verification.
+Features:
+1. Strict container & magic-byte validation (MP4, QuickTime MOV).
+2. Duration enforcement (maximum 6 seconds per video, maximum 18s across claim).
+3. Safe FFmpeg and OpenCV frame extraction at 1 FPS (up to 6 frames per 6s video).
+4. Frame quality assessment:
+   - Laplacian variance for blur detection
+   - Brightness & exposure anomaly detection
+   - Perceptual hashing (pHash) for near-duplicate frame elimination
+5. Intelligent representative frame selection:
+   - 2-3 frames for Product Identity Verification
+   - 3-5 frames for AI-generated synthetic content detection
+6. Temporal consistency analysis across consecutive video frames.
+7. Multi-video evidence aggregation per claim.
+"""
+
+import os
+import re
+import io
+import sys
+import uuid
+import time
+import shutil
+import tempfile
+import subprocess
+from typing import Dict, Any, List, Optional, Tuple
+from dataclasses import dataclass, asdict
+
+import numpy as np
+import cv2
+from PIL import Image
+import imagehash
+import imageio_ffmpeg
+
+# Configurable video constraints
+MAX_VIDEO_DURATION_SECONDS = 6.0
+MAX_CLAIM_TOTAL_DURATION_SECONDS = 18.0
+MAX_VIDEOS_PER_CLAIM = 3
+MAX_VIDEO_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB per video
+MAX_BATCH_FILE_SIZE_BYTES = 60 * 1024 * 1024  # 60 MB total per upload
+
+# Persistence directories for media serving
+EVIDENCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "uploads", "evidence"))
+VIDEOS_DIR = os.path.join(EVIDENCE_DIR, "videos")
+FRAMES_DIR = os.path.join(EVIDENCE_DIR, "frames")
+os.makedirs(VIDEOS_DIR, exist_ok=True)
+os.makedirs(FRAMES_DIR, exist_ok=True)
+
+MIN_FRAME_RESOLUTION = (120, 120)
+MAX_FRAME_RESOLUTION = (4096, 4096)
+
+# Frame quality thresholds
+BLUR_THRESHOLD = 45.0          # Laplacian variance below this is considered blurry
+MIN_BRIGHTNESS = 25.0          # Average luminance below this is underexposed / dark
+MAX_BRIGHTNESS = 240.0         # Average luminance above this is overexposed / blown out
+DUPLICATE_PHASH_DIST = 5       # pHash distance <= 5 implies near-duplicate frame
+
+VALID_CONTAINER_BRANDS = [
+    b"ftyp", b"isom", b"iso2", b"mp41", b"mp42", b"avc1", b"qt  ",
+    b"MSNV", b"M4V ", b"dash", b"XOMP", b"3gp4", b"3gp5", b"3gp6"
+]
+
+@dataclass
+class VideoFrameInfo:
+    frame_id: str
+    video_id: str
+    frame_index: int
+    timestamp: float
+    original_filename: str
+    width: int
+    height: int
+    blur_score: float
+    brightness: float
+    is_blurry: bool
+    is_poor_lighting: bool
+    quality_score: float
+    phash: str
+    frame_bytes: bytes
+    storage_path: str = ""
+    frame_url: str = ""
+    preview_url: str = ""
+    selected_for_identity: bool = False
+    selected_for_ai: bool = False
+
+@dataclass
+class VideoValidationResult:
+    is_valid: bool
+    video_id: str
+    filename: str
+    file_size: int
+    mime_type: str
+    duration: float
+    width: int
+    height: int
+    fps: float
+    frame_count: int
+    error: Optional[str] = None
+    flags: List[str] = None
+
+class VideoProcessingService:
+    def __init__(self):
+        self._ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
+
+    def get_ffmpeg_path(self) -> str:
+        return self._ffmpeg_bin
+
+    def validate_magic_bytes(self, file_bytes: bytes) -> Tuple[bool, str]:
+        """
+        Validates ISO base media container signatures for MP4 / QuickTime MOV.
+        Never trust user-supplied MIME type or extension.
+        """
+        if not file_bytes or len(file_bytes) < 16:
+            return False, "UNKNOWN"
+
+        # Check for standard ISO ftyp box at byte 4
+        if file_bytes[4:8] == b"ftyp":
+            brand = file_bytes[8:12]
+            if brand == b"qt  ":
+                return True, "video/quicktime"
+            return True, "video/mp4"
+
+        # QuickTime MOV files might start with 'moov', 'free', 'wide', or 'mdat'
+        header_tag = file_bytes[4:8]
+        if header_tag in [b"moov", b"wide", b"mdat", b"free"]:
+            return True, "video/quicktime"
+
+        return False, "UNKNOWN"
+
+    def sanitize_filename(self, filename: str) -> str:
+        """Sanitizes filename against path traversal attacks."""
+        base = os.path.basename(filename or "evidence_video.mp4")
+        cleaned = re.sub(r"[^a-zA-Z0-9_.-]", "_", base)
+        return cleaned[:80] or f"video_{uuid.uuid4().hex[:6]}.mp4"
+
+    def probe_video(self, file_path: str) -> Dict[str, Any]:
+        """
+        Safely probes video parameters using FFmpeg CLI with strict timeouts.
+        Extracts duration, dimensions, stream codec, and frame rate.
+        """
+        cmd = [
+            self._ffmpeg_bin,
+            "-hide_banner",
+            "-i", file_path
+        ]
+
+        try:
+            # FFmpeg writes stream and format information to stderr
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=12,
+                shell=False
+            )
+            stderr = proc.stderr or ""
+        except subprocess.TimeoutExpired:
+            return {"valid": False, "error": "Video inspection timed out."}
+        except Exception as e:
+            return {"valid": False, "error": f"FFmpeg inspection error: {e}"}
+
+        # Parse duration
+        # Example: Duration: 00:00:04.20, start: 0.000000, bitrate: 1234 kb/s
+        dur_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.?\d*)", stderr)
+        if not dur_match:
+            # Fallback probe using OpenCV
+            cap = cv2.VideoCapture(file_path)
+            if not cap.isOpened():
+                return {"valid": False, "error": "Invalid or unreadable video stream."}
+            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+            total_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            cap.release()
+
+            duration = (total_frames / fps) if fps > 0 else 0.0
+            if duration <= 0:
+                return {"valid": False, "error": "Could not determine video duration."}
+            return {
+                "valid": True,
+                "duration": round(duration, 3),
+                "width": w,
+                "height": h,
+                "fps": round(fps, 2),
+                "frame_count": int(total_frames)
+            }
+
+        hours = int(dur_match.group(1))
+        minutes = int(dur_match.group(2))
+        seconds = float(dur_match.group(3))
+        duration = hours * 3600 + minutes * 60 + seconds
+
+        # Parse video stream dimensions & fps
+        # Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1280x720 ...
+        dim_match = re.search(r"Video:.*,\s*(\d{2,5})x(\d{2,5})", stderr)
+        width, height = (0, 0)
+        if dim_match:
+            width = int(dim_match.group(1))
+            height = int(dim_match.group(2))
+
+        fps_match = re.search(r"(\d+(?:\.\d+)?)\s*fps", stderr)
+        fps = float(fps_match.group(1)) if fps_match else 30.0
+
+        return {
+            "valid": True,
+            "duration": round(duration, 3),
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "frame_count": int(duration * fps)
+        }
+
+    def validate_video_file(
+        self,
+        file_bytes: bytes,
+        original_filename: str,
+        video_id: Optional[str] = None
+    ) -> Tuple[VideoValidationResult, Optional[str]]:
+        """
+        STEP 1: Comprehensive video validation.
+        Enforces duration <= 6s, file size <= 25MB, magic bytes, valid decodable stream.
+        Returns (ValidationResult, temp_file_path). Caller is responsible for temp_file cleanup if kept.
+        """
+        vid_id = video_id or f"vid_{uuid.uuid4().hex[:10]}"
+        safe_filename = self.sanitize_filename(original_filename)
+        flags: List[str] = []
+
+        # 1. Size check
+        if len(file_bytes) > MAX_VIDEO_FILE_SIZE_BYTES:
+            size_mb = len(file_bytes) / (1024 * 1024)
+            return VideoValidationResult(
+                is_valid=False,
+                video_id=vid_id,
+                filename=safe_filename,
+                file_size=len(file_bytes),
+                mime_type="UNKNOWN",
+                duration=0.0,
+                width=0,
+                height=0,
+                fps=0.0,
+                frame_count=0,
+                error=f"Video file too large: {size_mb:.1f}MB exceeds {MAX_VIDEO_FILE_SIZE_BYTES // (1024*1024)}MB limit."
+            ), None
+
+        # 2. Magic byte verification
+        valid_magic, detected_mime = self.validate_magic_bytes(file_bytes)
+        if not valid_magic:
+            return VideoValidationResult(
+                is_valid=False,
+                video_id=vid_id,
+                filename=safe_filename,
+                file_size=len(file_bytes),
+                mime_type="UNKNOWN",
+                duration=0.0,
+                width=0,
+                height=0,
+                fps=0.0,
+                frame_count=0,
+                error="Invalid video container. Only authentic MP4 and QuickTime (MOV) formats are accepted."
+            ), None
+
+        if len(file_bytes) < 1024:
+            return VideoValidationResult(
+                is_valid=False,
+                video_id=vid_id,
+                filename=safe_filename,
+                file_size=len(file_bytes),
+                mime_type="UNKNOWN",
+                duration=0.0,
+                width=0,
+                height=0,
+                fps=0.0,
+                frame_count=0,
+                error="Video file is corrupted or empty (less than 1KB)."
+            ), None
+
+        # 3. Write to sandboxed isolated temporary file
+        temp_dir = tempfile.mkdtemp(prefix="claims_video_")
+        temp_ext = ".mov" if detected_mime == "video/quicktime" else ".mp4"
+        temp_path = os.path.join(temp_dir, f"{vid_id}{temp_ext}")
+
+        try:
+            with open(temp_path, "wb") as f:
+                f.write(file_bytes)
+        except Exception as e:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return VideoValidationResult(
+                is_valid=False,
+                video_id=vid_id,
+                filename=safe_filename,
+                file_size=len(file_bytes),
+                mime_type=detected_mime,
+                duration=0.0,
+                width=0,
+                height=0,
+                fps=0.0,
+                frame_count=0,
+                error=f"Failed to buffer video file: {e}"
+            ), None
+
+        # 4. Probe video stream properties
+        probe = self.probe_video(temp_path)
+        if not probe.get("valid"):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return VideoValidationResult(
+                is_valid=False,
+                video_id=vid_id,
+                filename=safe_filename,
+                file_size=len(file_bytes),
+                mime_type=detected_mime,
+                duration=0.0,
+                width=0,
+                height=0,
+                fps=0.0,
+                frame_count=0,
+                error=probe.get("error", "Failed to parse video stream.")
+            ), None
+
+        duration = float(probe["duration"])
+        width = int(probe["width"])
+        height = int(probe["height"])
+        fps = float(probe["fps"])
+        frame_count = int(probe["frame_count"])
+
+        # 5. Strict Duration Enforcement (Do NOT silently trim!)
+        # Allow tiny rounding leeway of 0.05s from container packet headers
+        if duration > (MAX_VIDEO_DURATION_SECONDS + 0.05):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return VideoValidationResult(
+                is_valid=False,
+                video_id=vid_id,
+                filename=safe_filename,
+                file_size=len(file_bytes),
+                mime_type=detected_mime,
+                duration=duration,
+                width=width,
+                height=height,
+                fps=fps,
+                frame_count=frame_count,
+                error=f"Video duration ({duration:.1f}s) exceeds maximum permitted length of {int(MAX_VIDEO_DURATION_SECONDS)} seconds. Please upload videos up to 6 seconds each."
+            ), None
+
+        if duration < 0.2:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return VideoValidationResult(
+                is_valid=False,
+                video_id=vid_id,
+                filename=safe_filename,
+                file_size=len(file_bytes),
+                mime_type=detected_mime,
+                duration=duration,
+                width=width,
+                height=height,
+                fps=fps,
+                frame_count=frame_count,
+                error="Video is too short to extract evidence frames (less than 0.2 seconds)."
+            ), None
+
+        return VideoValidationResult(
+            is_valid=True,
+            video_id=vid_id,
+            filename=safe_filename,
+            file_size=len(file_bytes),
+            mime_type=detected_mime,
+            duration=duration,
+            width=width,
+            height=height,
+            fps=fps,
+            frame_count=frame_count,
+            error=None,
+            flags=flags
+        ), temp_path
+
+    def extract_frames_1fps(
+        self,
+        video_path: str,
+        video_id: str,
+        original_filename: str,
+        duration: float
+    ) -> List[VideoFrameInfo]:
+        """
+        STEP 2: Frame Extraction at 1 FPS.
+        Extracts up to 6 frames for a 6-second video (e.g. at 0.0s, 1.0s, 2.0s, 3.0s, 4.0s, 5.0s).
+        Preserves video_id, frame_index, timestamp, and computes quality indicators.
+        """
+        frames: List[VideoFrameInfo] = []
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            return frames
+
+        fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        total_stream_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or (duration * fps))
+
+        # Sample timestamps at 1 FPS: 0s, 1s, 2s, 3s, 4s up to duration
+        num_target_frames = min(int(MAX_VIDEO_DURATION_SECONDS), max(1, int(duration)))
+        timestamps = [float(sec) for sec in range(num_target_frames)]
+        if not timestamps:
+            timestamps = [0.0]
+
+        for idx, ts in enumerate(timestamps):
+            target_frame_num = int(ts * fps)
+            if target_frame_num >= total_stream_frames and total_stream_frames > 0:
+                target_frame_num = max(0, total_stream_frames - 1)
+
+            cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame_num)
+            success, bgr_frame = cap.read()
+            if not success or bgr_frame is None:
+                # Seek by millisecond as fallback
+                cap.set(cv2.CAP_PROP_POS_MSEC, ts * 1000.0)
+                success, bgr_frame = cap.read()
+
+            if not success or bgr_frame is None:
+                continue
+
+            h, w = bgr_frame.shape[:2]
+
+            # Compute quality indicators (Blur via Laplacian variance & luminance)
+            gray = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2GRAY)
+            blur_variance = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            brightness = float(np.mean(gray))
+
+            is_blurry = blur_variance < BLUR_THRESHOLD
+            is_poor_lighting = (brightness < MIN_BRIGHTNESS) or (brightness > MAX_BRIGHTNESS)
+
+            # Compute quality score (0.0 to 1.0)
+            # Higher sharpness and balanced luminance give higher score
+            norm_blur = min(1.0, blur_variance / 200.0)
+            lum_penalty = abs(brightness - 128.0) / 128.0
+            lum_score = max(0.0, 1.0 - lum_penalty)
+            quality_score = round(0.65 * norm_blur + 0.35 * lum_score, 3)
+
+            # Perceptual hash
+            rgb_frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+            pil_img = Image.fromarray(rgb_frame)
+            frame_phash = str(imagehash.phash(pil_img))
+
+            # Encode frame to JPEG bytes
+            encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 92]
+            success, enc_buf = cv2.imencode(".jpg", bgr_frame, encode_param)
+            frame_bytes = enc_buf.tobytes() if success else b""
+
+            frame_id = f"frm_{video_id}_{idx}_{int(ts)}s"
+            frame_filename = f"{frame_id}.jpg"
+            perm_frame_path = os.path.join(FRAMES_DIR, frame_filename)
+            try:
+                with open(perm_frame_path, "wb") as ff:
+                    ff.write(frame_bytes)
+            except Exception as fe:
+                print(f"[VideoProcessing] Error saving frame to disk: {fe}")
+
+            import base64
+            b64_str = base64.b64encode(frame_bytes).decode("utf-8") if frame_bytes else ""
+            frame_storage_url = f"/api/media/frames/{frame_filename}"
+            preview_data_url = f"data:image/jpeg;base64,{b64_str}" if b64_str else frame_storage_url
+
+            frame_obj = VideoFrameInfo(
+                frame_id=frame_id,
+                video_id=video_id,
+                frame_index=idx,
+                timestamp=round(ts, 2),
+                original_filename=original_filename,
+                width=w,
+                height=h,
+                blur_score=round(blur_variance, 2),
+                brightness=round(brightness, 1),
+                is_blurry=is_blurry,
+                is_poor_lighting=is_poor_lighting,
+                quality_score=quality_score,
+                phash=frame_phash,
+                frame_bytes=frame_bytes,
+                storage_path=frame_storage_url,
+                frame_url=frame_storage_url,
+                preview_url=preview_data_url
+            )
+            frames.append(frame_obj)
+
+        cap.release()
+        return frames
+
+    def filter_and_select_frames(
+        self,
+        frames: List[VideoFrameInfo]
+    ) -> Tuple[List[VideoFrameInfo], List[VideoFrameInfo], List[VideoFrameInfo], List[str]]:
+        """
+        STEPS 3 & 4: Frame quality filtering and intelligent representative selection.
+        - Removes near-duplicate frames using perceptual hashing.
+        - Filters severely degraded/blurry frames without emptying the set.
+        - Selects 2-3 frames for Product Identity Verification.
+        - Selects 3-5 frames for AI Generated Content Analysis.
+        Returns:
+            (filtered_frames, identity_frames, ai_frames, filter_flags)
+        """
+        flags: List[str] = []
+        if not frames:
+            return [], [], [], ["No frames could be extracted from video evidence."]
+
+        # 1. Deduplicate consecutive or near-duplicate frames
+        unique_frames: List[VideoFrameInfo] = []
+        for frm in frames:
+            if not unique_frames:
+                unique_frames.append(frm)
+                continue
+
+            # Compare pHash with existing accepted frames
+            try:
+                curr_h = imagehash.hex_to_hash(frm.phash)
+                is_duplicate = False
+                for prev in unique_frames:
+                    prev_h = imagehash.hex_to_hash(prev.phash)
+                    if (curr_h - prev_h) <= DUPLICATE_PHASH_DIST:
+                        is_duplicate = True
+                        break
+
+                if not is_duplicate:
+                    unique_frames.append(frm)
+            except Exception:
+                unique_frames.append(frm)
+
+        # 2. Quality filtering
+        high_quality_frames = [
+            f for f in unique_frames
+            if not f.is_blurry and not f.is_poor_lighting
+        ]
+
+        # Defensive fallback: If all frames were deemed low-quality, keep the best ones
+        # rather than discarding all evidence
+        if not high_quality_frames:
+            flags.append("Low video evidence quality: Frames exhibit significant blur or suboptimal lighting.")
+            # Sort by quality score descending and keep best 2
+            sorted_unique = sorted(unique_frames, key=lambda f: f.quality_score, reverse=True)
+            active_pool = sorted_unique[:max(2, len(sorted_unique))]
+        else:
+            active_pool = high_quality_frames
+
+        # 3. Intelligent selection for Product Identity (2 to 3 frames with maximum diversity)
+        # Sort active pool by timestamp to maintain temporal distribution
+        active_pool.sort(key=lambda f: f.timestamp)
+
+        identity_count = min(3, max(1, len(active_pool)))
+        if len(active_pool) <= 3:
+            selected_identity = list(active_pool)
+        else:
+            # Pick beginning, middle, and end frames for best angle diversity
+            selected_identity = [
+                active_pool[0],
+                active_pool[len(active_pool) // 2],
+                active_pool[-1]
+            ]
+
+        for f in selected_identity:
+            f.selected_for_identity = True
+
+        # 4. Intelligent selection for AI Generation Analysis (up to 5 frames)
+        ai_count = min(5, len(active_pool))
+        selected_ai = active_pool[:ai_count]
+        for f in selected_ai:
+            f.selected_for_ai = True
+
+        return active_pool, selected_identity, selected_ai, flags
+
+    def check_temporal_consistency(self, frames: List[VideoFrameInfo]) -> Dict[str, Any]:
+        """
+        Analyzes consecutive frames for unnatural temporal warping or geometric distortions
+        characteristic of generative video models (e.g. inconsistent logos, melting contours).
+        """
+        if len(frames) < 2:
+            return {
+                "evaluated": False,
+                "temporal_anomaly_detected": False,
+                "average_drift": 0.0,
+                "flags": ["Insufficient frames for temporal consistency assessment (need at least 2)"]
+            }
+
+        consecutive_drifts = []
+        flags = []
+        anomaly_detected = False
+
+        for i in range(len(frames) - 1):
+            f1 = frames[i]
+            f2 = frames[i + 1]
+            try:
+                h1 = imagehash.hex_to_hash(f1.phash)
+                h2 = imagehash.hex_to_hash(f2.phash)
+                drift = h1 - h2
+                consecutive_drifts.append(drift)
+
+                # Over a 1-second gap, extreme pHash drift (> 32) indicates unnatural scene transformation
+                # unless camera panned violently
+                if drift > 34:
+                    flags.append(f"High temporal drift ({drift}) between t={f1.timestamp}s and t={f2.timestamp}s: Possible video morphing or synthetic transformation.")
+                    anomaly_detected = True
+            except Exception:
+                pass
+
+        avg_drift = round(float(np.mean(consecutive_drifts)), 2) if consecutive_drifts else 0.0
+
+        return {
+            "evaluated": True,
+            "temporal_anomaly_detected": anomaly_detected,
+            "average_drift": avg_drift,
+            "drifts": consecutive_drifts,
+            "flags": flags
+        }
+
+    def process_single_video(
+        self,
+        file_bytes: bytes,
+        original_filename: str,
+        video_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Full end-to-end pipeline for a single video evidence file.
+        Cleans up temporary directory on completion.
+        """
+        val_res, temp_path = self.validate_video_file(file_bytes, original_filename, video_id)
+        if not val_res.is_valid or not temp_path:
+            return {
+                "success": False,
+                "video_id": val_res.video_id,
+                "filename": val_res.filename,
+                "error": val_res.error,
+                "validation": asdict(val_res),
+                "frames": [],
+                "identity_frames": [],
+                "ai_frames": [],
+                "temporal_analysis": {}
+            }
+
+        temp_dir = os.path.dirname(temp_path)
+        try:
+            # Extract 1 FPS frames
+            raw_frames = self.extract_frames_1fps(
+                video_path=temp_path,
+                video_id=val_res.video_id,
+                original_filename=val_res.filename,
+                duration=val_res.duration
+            )
+
+            if not raw_frames:
+                return {
+                    "success": False,
+                    "video_id": val_res.video_id,
+                    "filename": val_res.filename,
+                    "error": "Could not extract video frames. Video stream may be corrupt or unrendered.",
+                    "validation": asdict(val_res),
+                    "frames": [],
+                    "identity_frames": [],
+                    "ai_frames": [],
+                    "temporal_analysis": {}
+                }
+
+            # Filter & select
+            filtered_frames, identity_frames, ai_frames, filter_flags = self.filter_and_select_frames(raw_frames)
+
+            # Temporal consistency
+            temporal_res = self.check_temporal_consistency(raw_frames)
+
+            # Persist video to static media directory for playback in agent desk
+            clean_ext = ".mov" if val_res.mime_type == "video/quicktime" else ".mp4"
+            clean_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', val_res.filename)
+            if not clean_name.endswith(clean_ext):
+                clean_name = f"{clean_name}{clean_ext}"
+            saved_vid_name = f"{val_res.video_id}_{clean_name}"
+            perm_video_path = os.path.join(VIDEOS_DIR, saved_vid_name)
+            try:
+                with open(perm_video_path, "wb") as vf:
+                    vf.write(file_bytes)
+            except Exception as ve:
+                print(f"[VideoProcessing] Error saving video to disk: {ve}")
+
+            video_storage_url = f"/api/media/videos/{saved_vid_name}"
+
+            return {
+                "success": True,
+                "video_id": val_res.video_id,
+                "filename": val_res.filename,
+                "validation": asdict(val_res),
+                "storage_path": video_storage_url,
+                "preview_url": video_storage_url,
+                "total_frames_extracted": len(raw_frames),
+                "filtered_frames_count": len(filtered_frames),
+                "identity_frames_count": len(identity_frames),
+                "ai_frames_count": len(ai_frames),
+                "filter_flags": filter_flags,
+                "temporal_analysis": temporal_res,
+                "all_frames": raw_frames,
+                "identity_frames": identity_frames,
+                "ai_frames": ai_frames
+            }
+        finally:
+            # Clean up temporary disk files
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def aggregate_multi_video_evidence(
+        self,
+        video_payloads: List[Tuple[bytes, str]]
+    ) -> Dict[str, Any]:
+        """
+        STEP 7: Multiple Video Aggregation.
+        - Enforces maximum video count (default 3).
+        - Enforces total duration limit (maximum 18 seconds).
+        - Processes each video independently.
+        - Aggregates representative frames across all videos without duplicates.
+        """
+        if not video_payloads:
+            return {"success": False, "error": "No video payloads provided."}
+
+        if len(video_payloads) > MAX_VIDEOS_PER_CLAIM:
+            return {
+                "success": False,
+                "error": f"Maximum {MAX_VIDEOS_PER_CLAIM} videos allowed per claim (received {len(video_payloads)})."
+            }
+
+        total_bytes = sum(len(b) for b, _ in video_payloads)
+        if total_bytes > MAX_BATCH_FILE_SIZE_BYTES:
+            mb = total_bytes / (1024 * 1024)
+            return {
+                "success": False,
+                "error": f"Total video upload size ({mb:.1f}MB) exceeds limit of {MAX_BATCH_FILE_SIZE_BYTES // (1024*1024)}MB."
+            }
+
+        processed_videos = []
+        all_identity_frames: List[VideoFrameInfo] = []
+        all_ai_frames: List[VideoFrameInfo] = []
+        aggregated_flags: List[str] = []
+        total_duration = 0.0
+
+        for idx, (v_bytes, v_name) in enumerate(video_payloads):
+            v_res = self.process_single_video(
+                file_bytes=v_bytes,
+                original_filename=v_name,
+                video_id=f"vid_claim_{idx+1}_{uuid.uuid4().hex[:6]}"
+            )
+
+            if not v_res["success"]:
+                return {
+                    "success": False,
+                    "error": f"Video '{v_name}' verification error: {v_res.get('error', 'Validation failed')}",
+                    "failed_video": v_name
+                }
+
+            val = v_res["validation"]
+            v_dur = val.get("duration", 0.0)
+            total_duration += v_dur
+
+            processed_videos.append(v_res)
+            all_identity_frames.extend(v_res["identity_frames"])
+            all_ai_frames.extend(v_res["ai_frames"])
+            aggregated_flags.extend(v_res.get("filter_flags", []))
+            if v_res.get("temporal_analysis", {}).get("flags"):
+                aggregated_flags.extend(v_res["temporal_analysis"]["flags"])
+
+        # Enforce total duration cap
+        if total_duration > (MAX_CLAIM_TOTAL_DURATION_SECONDS + 0.15):
+            return {
+                "success": False,
+                "error": f"Total video duration ({total_duration:.1f}s) across all videos exceeds the maximum {int(MAX_CLAIM_TOTAL_DURATION_SECONDS)}s limit."
+            }
+
+        # Deduplicate representative frames across different videos using pHash
+        deduped_identity = self._deduplicate_frame_list(all_identity_frames, max_select=5)
+        deduped_ai = self._deduplicate_frame_list(all_ai_frames, max_select=6)
+
+        return {
+            "success": True,
+            "video_count": len(processed_videos),
+            "total_duration": round(total_duration, 2),
+            "videos": processed_videos,
+            "aggregated_identity_frames": deduped_identity,
+            "aggregated_ai_frames": deduped_ai,
+            "aggregated_flags": aggregated_flags
+        }
+
+    @staticmethod
+    def _deduplicate_frame_list(
+        frames: List[VideoFrameInfo],
+        max_select: int = 5
+    ) -> List[VideoFrameInfo]:
+        """Eliminates visually duplicate frames across videos."""
+        deduped: List[VideoFrameInfo] = []
+        for f in frames:
+            if not deduped:
+                deduped.append(f)
+                continue
+            is_dup = False
+            try:
+                curr_h = imagehash.hex_to_hash(f.phash)
+                for existing in deduped:
+                    ex_h = imagehash.hex_to_hash(existing.phash)
+                    if (curr_h - ex_h) <= DUPLICATE_PHASH_DIST:
+                        is_dup = True
+                        break
+            except Exception:
+                pass
+            if not is_dup:
+                deduped.append(f)
+            if len(deduped) >= max_select:
+                break
+        return deduped
+
+video_service = VideoProcessingService()

@@ -13,7 +13,7 @@ PRODUCT_BY_SKU = {p["sku"]: p for p in PRODUCTS_CATALOG}
 def get_demo_orders(user_email: str) -> List[Dict[str, Any]]:
     """Generates customer-specific realistic orders based on user scenario."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    email = user_email.lower().strip()
+    email = (user_email or "").lower().strip()
 
     if "customer5" in email:
         return []

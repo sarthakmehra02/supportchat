@@ -24,6 +24,11 @@ export const ClaimCard = ({ claim, isSelected, onClick }) => {
                     #{claim.id.slice(0, 8)}
                 </span>
                 <div className="flex items-center gap-1.5">
+                    {(claim.video_evidence || (claim.videos && claim.videos.length > 0)) && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-mono text-verify-teal bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200" title="Includes multi-video evidence frames">
+                            📹 Video
+                        </span>
+                    )}
                     {claim.locked_by && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200" title={`Locked by ${claim.locked_by}`}>
                             🔒 {claim.locked_by.split(' ')[0]}

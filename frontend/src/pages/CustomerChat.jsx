@@ -1,3 +1,4 @@
+import { useAuth } from '../context/AuthContext';
 import React, { useState, useEffect } from 'react';
 import { api } from '../services/api';
 import { ChatWindow } from '../components/ChatWindow';
@@ -42,6 +43,9 @@ export const CustomerChat = () => {
     const [isProcessing, setIsProcessing] = useState(false);
     const [showImageUploadModal, setShowImageUploadModal] = useState(false);
     const [claimResolution, setClaimResolution] = useState(null);
+    const [processingStatus, setProcessingStatus] = useState('');
+    const [processingStep, setProcessingStep] = useState('');
+    const [processingProgress, setProcessingProgress] = useState(0);
 
     // Rating state
     const [showRating, setShowRating] = useState(false);
@@ -50,22 +54,30 @@ export const CustomerChat = () => {
     const [ratingSubmitted, setRatingSubmitted] = useState(false);
     const [ratingSubmitting, setRatingSubmitting] = useState(false);
 
+    const { user, profile } = useAuth();
+
     // Initialize Chat Session on Mount
     useEffect(() => {
         async function initSession() {
             try {
                 setIsProcessing(true);
-                const custId = `cust_${Math.floor(1000 + Math.random() * 9000)}`;
-                const res = await api.startChat(custId, 'customer@example.com');
+                const userEmail = user?.email || profile?.email || 'customer1@example.com';
+                const custId = user?.id || `cust_${Math.floor(1000 + Math.random() * 9000)}`;
+                const res = await api.startChat(custId, userEmail);
                 setSessionId(res.session_id);
                 setCurrentState(res.current_state);
-                setMessages([
-                    {
-                        sender: 'bot',
-                        text: res.bot_message,
-                        timestamp: new Date().toISOString()
-                    }
-                ]);
+                if (res.messages && res.messages.length > 0) {
+                    setMessages(res.messages);
+                } else {
+                    setMessages([
+                        {
+                            sender: 'bot',
+                            text: res.bot_message,
+                            timestamp: new Date().toISOString()
+                        }
+                    ]);
+                }
+                if (res.mode) setMode(res.mode);
             } catch (err) {
                 console.error('Error starting session:', err);
             } finally {
@@ -211,6 +223,93 @@ export const CustomerChat = () => {
         }
     };
 
+    // Handle Video Upload & Background Verification
+    const handleVideoUpload = async (files) => {
+        if (!sessionId || !files || files.length === 0) return;
+        setIsProcessing(true);
+        setShowImageUploadModal(false);
+        setProcessingStatus('UPLOADED');
+        setProcessingStep('Transmitting video evidence...');
+        setProcessingProgress(10);
+
+        const videoUrls = files.map(f => URL.createObjectURL(f));
+        setMessages((prev) => [
+            ...prev,
+            {
+                sender: 'customer',
+                text: `Attached ${files.length} defect evidence video${files.length > 1 ? "s" : ""}.`,
+                videoUrls,
+                timestamp: new Date().toISOString()
+            }
+        ]);
+
+        try {
+            const uploadRes = await api.uploadVideos(sessionId, files);
+            const taskId = uploadRes.task_id;
+
+            const pollInterval = setInterval(async () => {
+                try {
+                    const statusRes = await api.getVideoStatus(taskId);
+                    if (statusRes) {
+                        setProcessingStatus(statusRes.status);
+                        setProcessingStep(statusRes.step);
+                        setProcessingProgress(statusRes.progress || 0);
+
+                        if (statusRes.status === 'COMPLETED') {
+                            clearInterval(pollInterval);
+                            setIsProcessing(false);
+                            const finalRes = statusRes.result || {};
+                            const nextState = finalRes.current_state || (finalRes.status === 'flagged' ? 'ESCALATED' : 'RESOLUTION');
+                            setCurrentState(nextState);
+                            if (finalRes.mode) {
+                                setMode(finalRes.mode);
+                            } else if (nextState === 'ESCALATED' || finalRes.status === 'flagged') {
+                                setMode('human');
+                            }
+                            setClaimResolution(finalRes);
+                            if (finalRes.bot_message) {
+                                setMessages((prev) => [
+                                    ...prev,
+                                    { sender: 'bot', text: finalRes.bot_message, timestamp: new Date().toISOString() }
+                                ]);
+                            }
+                        } else if (statusRes.status === 'FAILED') {
+                            clearInterval(pollInterval);
+                            setIsProcessing(false);
+                            setMessages((prev) => [
+                                ...prev,
+                                {
+                                    sender: 'bot',
+                                    text: `Video verification could not be completed: ${statusRes.error || "Validation error"}. Please try again.`,
+                                    timestamp: new Date().toISOString()
+                                }
+                            ]);
+                        }
+                    }
+                } catch (pollErr) {
+                    console.error('Error polling video status:', pollErr);
+                }
+            }, 1200);
+
+            setTimeout(() => {
+                clearInterval(pollInterval);
+                setIsProcessing(false);
+            }, 90000);
+
+        } catch (err) {
+            console.error('Video upload error:', err);
+            setIsProcessing(false);
+            setMessages((prev) => [
+                ...prev,
+                {
+                    sender: 'bot',
+                    text: `Video submission rejected: ${err.message || "Please check file format and duration."}`,
+                    timestamp: new Date().toISOString()
+                }
+            ]);
+        }
+    };
+
     // Handle Image Upload & Verification
     const handleImageUpload = async (file) => {
         if (!sessionId) return;
@@ -331,25 +430,50 @@ export const CustomerChat = () => {
                         </div>
                     )}
 
-                    {/* Inline Defect Photo Upload */}
-                    {currentState === 'REQUEST_PHOTO' && (
-                        <div className="px-5 py-4 bg-paper border-t border-slate-border">
-                            <div className="flex items-center gap-2 mb-2.5">
-                                <FileCheck2 className="w-4 h-4 text-verify-teal" />
-                                <h4 className="text-xs font-medium text-ink">
-                                    Evidence Required — Attach Defect Photo
-                                </h4>
+                    {/* Evidence Upload Panel */}
+                    {(currentState === 'REQUEST_PHOTO' || showImageUploadModal || isProcessing) && (
+                        <div className="px-5 py-4 bg-paper border-t border-slate-border animate-in fade-in">
+                            <div className="flex items-center justify-between mb-2.5">
+                                <div className="flex items-center gap-2">
+                                    <FileCheck2 className="w-4 h-4 text-verify-teal" />
+                                    <h4 className="text-xs font-medium text-ink">
+                                        Evidence Upload — Attach Video (≤6s, up to 18s total) or Photo
+                                    </h4>
+                                </div>
+                                {currentState !== 'REQUEST_PHOTO' && !isProcessing && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowImageUploadModal(false)}
+                                        className="text-xs text-slate hover:text-ink font-medium px-2 py-0.5 rounded hover:bg-slate-hover transition-colors"
+                                    >
+                                        ✕ Close
+                                    </button>
+                                )}
                             </div>
-                            <ImageUploader onUpload={handleImageUpload} isProcessing={isProcessing} />
+                            <ImageUploader
+                                onUpload={handleImageUpload}
+                                onUploadVideos={handleVideoUpload}
+                                isProcessing={isProcessing}
+                                processingStatus={processingStatus}
+                                processingStep={processingStep}
+                                processingProgress={processingProgress}
+                            />
                         </div>
                     )}
 
                     {/* Input Composer */}
                     <ChatInput
                         onSend={handleSendMessage}
-                        disabled={isProcessing || (currentState === 'RESOLUTION' && mode !== 'human' && claimResolution?.status !== 'flagged' && claimResolution?.status !== 'in_review')}
-                        showUploadOption={currentState === 'REQUEST_PHOTO'}
-                        onTriggerUpload={() => setShowImageUploadModal(!showImageUploadModal)}
+                        disabled={isProcessing}
+                        showUploadOption={currentState === 'REQUEST_PHOTO' || showImageUploadModal}
+                        onTriggerUpload={() => {
+                            setShowImageUploadModal(prev => !prev);
+                            setTimeout(() => {
+                                chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                            }, 50);
+                        }}
+                        onUploadVideos={handleVideoUpload}
+                        onUploadPhoto={handleImageUpload}
                     />
                 </div>
             </main>
