@@ -3,7 +3,7 @@ import uuid
 import datetime
 import os
 import shutil
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends
 from typing import Optional, Dict, Any
 from backend.models.session import (
     StartSessionRequest,
@@ -13,7 +13,7 @@ from backend.models.session import (
     HandoverRequest
 )
 from backend.services.redis_service import session_store
-from backend.services.chat_fsm import chat_fsm
+from backend.services.chat_fsm import chat_fsm, closed_claim_status
 from backend.services.llm_service import llm_service
 from backend.db.supabase_client import db_manager
 from backend.services.evidence_storage import evidence_storage
@@ -25,19 +25,46 @@ from backend.services.video_processing import (
     MAX_VIDEO_FILE_SIZE_BYTES
 )
 from backend.services.video_task_runner import video_task_runner
+from backend.auth.deps import get_current_user, require_role
+from backend.config import settings
 from typing import List
 
-router = APIRouter(prefix="/api/chat", tags=["Chat"])
+router = APIRouter(prefix="/api/chat", tags=["Chat"], dependencies=[Depends(get_current_user)])
+
+
+def _owned_session(session_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    state = session_store.get_session(session_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Session not found")
+    is_dev = settings.ALLOW_DEV_AUTH and str(user.get("id", "")).startswith("dev_")
+    if not is_dev and str(state.get("customer_id")) != str(user.get("id")):
+        raise HTTPException(status_code=403, detail="This session belongs to another customer")
+    return state
+
+
+def _sync_claim_status(session_id: str, state: Dict[str, Any]) -> Optional[str]:
+    status = closed_claim_status(state)
+    if status and (state.get("current_state") != "RESOLUTION" or state.get("mode") != "bot" or state.get("status") != status):
+        state["current_state"] = "RESOLUTION"
+        state["mode"] = "bot"
+        state["status"] = status
+        session_store.set_session(session_id, state)
+    return status
+
+
+def _require_open_claim(session_id: str, state: Dict[str, Any]) -> None:
+    if _sync_claim_status(session_id, state):
+        raise HTTPException(status_code=409, detail="This claim is closed. Start a new inquiry to contact support.")
 
 @router.post("/start", response_model=SendMessageResponse)
-def start_chat(payload: StartSessionRequest):
+def start_chat(payload: StartSessionRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
     Starts or restarts a chat session with the FSM.
     Supports pre-binding an order or item.
     """
     session_data = chat_fsm.start_session(
-        customer_id=payload.customer_id,
-        customer_email=payload.customer_email,
+        customer_id=payload.customer_id if str(user.get("id", "")).startswith("dev_") else user["id"],
+        customer_email=payload.customer_email if str(user.get("id", "")).startswith("dev_") else user.get("email"),
         order_id=payload.order_id,
         product_name=payload.product_name,
         order_amount=payload.order_amount,
@@ -62,18 +89,21 @@ def start_chat(payload: StartSessionRequest):
     )
 
 @router.post("/message", response_model=SendMessageResponse)
-def send_message(payload: SendMessageRequest):
+def send_message(payload: SendMessageRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
     Sends customer text to the FSM.
     Handles intent extraction, grounded policy Q&A, and state progression.
     """
+    state = _owned_session(payload.session_id, user)
+    _require_open_claim(payload.session_id, state)
+
     res = chat_fsm.handle_text_message(
         session_id=payload.session_id,
         text=payload.message
     )
 
     if "error" in res:
-        raise HTTPException(status_code=404, detail=res["error"])
+        raise HTTPException(status_code=res.get("status_code", 404), detail=res["error"])
 
     return SendMessageResponse(
         session_id=res["session_id"],
@@ -90,15 +120,16 @@ MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 async def upload_image(
     session_id: str = Form(...),
     image_url: Optional[str] = Form(None),
-    file: Optional[UploadFile] = File(None)
+    defect_description: str = Form(""),
+    file: Optional[UploadFile] = File(None),
+    user: Dict[str, Any] = Depends(get_current_user),
 ):
     """
     Handles image evidence upload through the 5-layer pipeline and FSM.
     Enforces maximum 8 MB file size and header magic-byte validation.
     """
-    state = session_store.get_session(session_id)
-    if not state:
-        raise HTTPException(status_code=404, detail="Session not found")
+    state = _owned_session(session_id, user)
+    _require_open_claim(session_id, state)
 
     image_bytes = None
     final_image_url = image_url
@@ -134,6 +165,18 @@ async def upload_image(
     if final_image_url and (".." in final_image_url or "\\.." in final_image_url):
         raise HTTPException(status_code=400, detail="Invalid image path syntax.")
 
+    defect_description = defect_description.strip()
+    if len(defect_description) > 2000:
+        raise HTTPException(status_code=422, detail="Defect description must be 2,000 characters or fewer.")
+    if defect_description:
+        state["defect_description"] = defect_description
+        state.setdefault("messages", []).append({
+            "sender": "customer",
+            "text": defect_description,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+        })
+        session_store.set_session(session_id, state)
+
     res = chat_fsm.handle_image_submission(
         session_id=session_id,
         image_bytes=image_bytes,
@@ -150,7 +193,9 @@ async def upload_image(
 def upload_video(
     session_id: str = Form(...),
     files: List[UploadFile] = File(...),
-    sync: bool = Form(False)
+    defect_description: str = Form(""),
+    sync: bool = Form(False),
+    user: Dict[str, Any] = Depends(get_current_user),
 ):
     """
     Handles multiple video evidence uploads (up to 3 videos, <= 6s each, max 18s total).
@@ -158,9 +203,8 @@ def upload_video(
     Rejects videos exceeding 6 seconds (never silently trims).
     Launches asynchronous background verification and returns a tracking task ID.
     """
-    state = session_store.get_session(session_id)
-    if not state:
-        raise HTTPException(status_code=404, detail="Session not found")
+    state = _owned_session(session_id, user)
+    _require_open_claim(session_id, state)
 
     if not files or len(files) == 0:
         raise HTTPException(status_code=400, detail="At least one video evidence file is required.")
@@ -226,6 +270,18 @@ def upload_video(
             detail=f"Total video duration ({total_duration:.1f}s) exceeds the maximum limit of {int(MAX_CLAIM_TOTAL_DURATION_SECONDS)} seconds for a claim."
         )
 
+    defect_description = defect_description.strip()
+    if len(defect_description) > 2000:
+        raise HTTPException(status_code=422, detail="Defect description must be 2,000 characters or fewer.")
+    if defect_description:
+        state["defect_description"] = defect_description
+        state.setdefault("messages", []).append({
+            "sender": "customer",
+            "text": defect_description,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+        })
+        session_store.set_session(session_id, state)
+
     # 5. Execute processing (sync or async background task)
     if sync:
         res = chat_fsm.handle_video_submission(session_id=session_id, video_payloads=video_payloads)
@@ -249,33 +305,36 @@ def upload_video(
     }
 
 @router.get("/video-status/{task_id}")
-def get_video_status(task_id: str):
+def get_video_status(task_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves asynchronous processing status and progress for a video verification task."""
     status_info = video_task_runner.get_task_status(task_id)
     if not status_info:
         raise HTTPException(status_code=404, detail="Video verification task not found")
+    _owned_session(status_info["session_id"], user)
     return status_info
 
 @router.get("/video-session-status/{session_id}")
-def get_session_video_status(session_id: str):
+def get_session_video_status(session_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves latest video verification task for a session."""
+    _owned_session(session_id, user)
     status_info = video_task_runner.get_session_task(session_id)
     if not status_info:
         raise HTTPException(status_code=404, detail="No video task found for session")
     return status_info
 
 @router.get("/history/{session_id}")
-def get_chat_history(session_id: str):
+def get_chat_history(session_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves full conversation history and active state for a session."""
-    state = session_store.get_session(session_id)
-    if not state:
-        raise HTTPException(status_code=404, detail="Session not found")
+    state = _owned_session(session_id, user)
+
+    claim_status = _sync_claim_status(session_id, state)
 
     return {
         "session_id": session_id,
         "current_state": state.get("current_state"),
         "mode": state.get("mode", "bot"),
         "claim_id": state.get("claim_id"),
+        "claim_status": claim_status or state.get("status"),
         "order_id": state.get("order_id"),
         "product_name": state.get("product_name"),
         "handover_brief": state.get("handover_brief"),
@@ -283,11 +342,10 @@ def get_chat_history(session_id: str):
     }
 
 @router.post("/handover")
-def escalate_to_human(payload: HandoverRequest):
+def escalate_to_human(payload: HandoverRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """Manually or programmatically triggers live agent handover."""
-    state = session_store.get_session(payload.session_id)
-    if not state:
-        raise HTTPException(status_code=404, detail="Session not found")
+    state = _owned_session(payload.session_id, user)
+    _require_open_claim(payload.session_id, state)
 
     state["mode"] = "human"
     state["current_state"] = "ESCALATED"
@@ -356,13 +414,14 @@ def escalate_to_human(payload: HandoverRequest):
     }
 
 @router.post("/agent-message")
-def send_agent_message(payload: AgentMessageRequest):
+def send_agent_message(payload: AgentMessageRequest, user: Dict[str, Any] = Depends(require_role(["agent", "admin"]))):
     """
     Allows a support agent to post a reply into the customer session.
     """
     state = session_store.get_session(payload.session_id)
     if not state:
         raise HTTPException(status_code=404, detail="Session not found")
+    _require_open_claim(payload.session_id, state)
 
     # If session is linked to a claim with an active lock held by someone else, reject
     claim_id = state.get("claim_id")
@@ -413,13 +472,19 @@ class AgentRatingRequest(_RatingBase):
 
 
 @router.post("/rate-agent")
-def rate_agent(payload: AgentRatingRequest):
+def rate_agent(payload: AgentRatingRequest, user: Dict[str, Any] = Depends(get_current_user)):
     if not (1 <= payload.rating <= 5):
         raise HTTPException(status_code=400, detail="Rating must be between 1 and 5.")
+    claim = db_manager.get_claim(payload.claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    is_dev = settings.ALLOW_DEV_AUTH and str(user.get("id", "")).startswith("dev_")
+    if not is_dev and str(claim.get("customer_id")) != str(user.get("id")):
+        raise HTTPException(status_code=403, detail="This claim belongs to another customer")
     record = db_manager.submit_agent_rating(
         claim_id=payload.claim_id,
         agent_id=payload.agent_id,
-        customer_id=payload.customer_id or "anonymous",
+        customer_id=payload.customer_id if is_dev else user["id"],
         rating=payload.rating,
         comment=payload.comment
     )

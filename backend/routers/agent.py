@@ -8,6 +8,8 @@ from backend.db.supabase_client import db_manager, _json_safe
 from backend.services.redis_service import session_store
 from scripts.seed import PRODUCTS_CATALOG
 from backend.services.video_metadata import enrich_existing_video_metadata
+from backend.services.catalog_images import catalog_image_url
+from backend.services.chat_fsm import CLOSED_CLAIM_STATUSES
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Portal"], dependencies=[Depends(require_role(['agent', 'admin']))])
 
@@ -221,14 +223,14 @@ def get_claim_chat_context(claim_id: str):
     order_record = db_manager.get_order(claim.get('order_id')) if claim.get('order_id') else None
     if order_record and order_record.get('sku'):
         catalog_sku = order_record['sku']
-        catalog_reference_url = f'/seed/product_images/{catalog_sku}/front_1.jpg'
+        catalog_reference_url = catalog_image_url(catalog_sku)
 
     for prod in PRODUCTS_CATALOG:
         if catalog_reference_url:
             break
         if prod["name"].lower() in product_name.lower() or product_name.lower() in prod["name"].lower():
             catalog_sku = prod["sku"]
-            catalog_reference_url = f"/seed/product_images/{prod['sku']}/front_1.jpg"
+            catalog_reference_url = catalog_image_url(prod['sku'])
             break
 
     # 2. Search active sessions
@@ -323,6 +325,12 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
 
+    if str(claim.get("status") or "").lower() in CLOSED_CLAIM_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This claim is already closed and cannot be resolved again.",
+        )
+
     existing_lock = CLAIM_LOCKS.get(claim_id)
     if existing_lock and is_lock_active(existing_lock):
         if existing_lock.get("agent_id") != payload.agent_id and payload.agent_id != "admin":
@@ -376,6 +384,9 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
             })
             sess_data["current_state"] = "RESOLUTION" if action != "request_info" else "REQUEST_PHOTO"
+            if action != "request_info":
+                sess_data["mode"] = "bot"
+            sess_data["status"] = new_status
             session_store.set_session(sess_id, sess_data)
             break
 

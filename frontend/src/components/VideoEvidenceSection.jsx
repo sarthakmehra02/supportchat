@@ -27,14 +27,33 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
     const aiRisk = videoEvidence.ai_content_risk || {};
     const defectResult = aiRisk.vlm_defect_verified || 'UNKNOWN';
     const assessments = aiRisk.llm_assessments || [];
-    const verifiedFrames = assessments.filter(result => result.defect_verified === 'YES');
-    const defectExplanation = (assessments.find(result => result.defect_verified === defectResult) || {}).reasoning;
+    const modelYesFrames = assessments.filter(result => result.defect_verified === 'YES');
+    const highConfidenceCleanFrames = assessments.filter(result =>
+        result.manipulation_detected === 'NO' && result.confidence === 'high'
+    ).length;
+    const highConfidenceManipulatedFrames = assessments.filter(result =>
+        result.manipulation_detected === 'YES' && result.confidence === 'high'
+    ).length;
+    const requiredManipulationVotes = Math.floor(assessments.length / 2) + 1;
+    const defectVoteCount = assessments.filter(result => result.defect_verified === defectResult).length;
+    const highConfidenceDefectVotes = defectResult === 'UNKNOWN'
+        ? Math.max(...['YES', 'NO'].map(vote => assessments.filter(result =>
+            result.defect_verified === vote && result.confidence === 'high'
+        ).length), 0)
+        : assessments.filter(result => result.defect_verified === defectResult && result.confidence === 'high').length;
+    const defectExplanation = defectResult === 'UNKNOWN'
+        ? `The sampled model responses did not reach a high-confidence majority (${highConfidenceDefectVotes}/${Math.floor(assessments.length / 2) + 1} matching votes required). The defect is not AI-verified; inspect the evidence directly.`
+        : `The model classified the reported defect as ${defectResult === 'YES' ? 'visible' : 'not visibly confirmed'} in ${defectVoteCount}/${assessments.length} sampled frame(s). This is an AI assessment; verify it against the video.`;
+    const referenceCheck = prodIdentity.catalog_reference_check || prodIdentity.model_reference_check || {};
+    const modelProductMatch = referenceCheck.product_match || 'UNKNOWN';
+    const referenceWasSent = referenceCheck.reference_image_provided === true;
     const temporal = videoEvidence.video_consistency || {};
     const confidence = videoEvidence.evidence_confidence || 'medium';
 
     const [activeVideoIdx, setActiveVideoIdx] = useState(0);
     const [selectedFrame, setSelectedFrame] = useState(null);
     const [playbackFailed, setPlaybackFailed] = useState(false);
+    const [playbackAttempt, setPlaybackAttempt] = useState(0);
     const [showAllFrames, setShowAllFrames] = useState(false);
 
     if (!videos || videos.length === 0) {
@@ -48,6 +67,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
     const originalUrl = activeVideo?.storage_path || activeVideo?.storage_url || activeVideo?.preview_url || activeVideo?.video_url;
     const localVideo = originalUrl?.match(/^\/api\/media\/videos\/([^/]+)$/);
     const playbackUrl = localVideo ? `/api/media/playback/${encodeURIComponent(localVideo[1])}` : (activeVideo?.storage_url || originalUrl);
+    const videoSource = playbackAttempt === 0 ? playbackUrl : originalUrl;
     const aiEvaluated = aiRisk.evaluated === true && Number.isFinite(aiRisk.median_synthetic_score)
         && (aiRisk.status === 'COMPLETED' || aiRisk.frame_breakdowns?.some(f => ['PASS', 'FAIL'].includes(f.sightengine_status)));
 
@@ -63,7 +83,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
                             <span>Multi-Video Evidence & Frame Forensics</span>
                             <span className="text-[10px] font-mono font-medium px-2 py-0.5 rounded bg-agent-blue/10 text-agent-blue border border-agent-blue/20">
-                                {videos.length} {videos.length === 1 ? 'Video' : 'Videos'} Verified
+                                {videos.length} {videos.length === 1 ? 'Video' : 'Videos'} Processed
                             </span>
                         </h3>
                         <p className="text-xs text-slate mt-0.5">
@@ -93,7 +113,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         <button
                             key={vid.video_id || vid.id || idx}
                             type="button"
-                            onClick={() => { setActiveVideoIdx(idx); setPlaybackFailed(false); }}
+                            onClick={() => { setActiveVideoIdx(idx); setPlaybackFailed(false); setPlaybackAttempt(0); }}
                             className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 border ${
                                 activeVideoIdx === idx
                                     ? 'bg-agent-blue text-white border-agent-blue shadow-sm'
@@ -125,12 +145,18 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                     <div className="rounded-md overflow-hidden bg-black/80 border border-slate-border flex items-center justify-center relative min-h-[160px]">
                         {(activeVideo?.storage_url || activeVideo?.storage_path || activeVideo?.preview_url || activeVideo?.video_url) ? (
                             <video
-                                key={playbackUrl}
-                                src={playbackUrl}
+                                key={`${activeVideo?.video_id || activeVideo?.id || activeVideoIdx}:${playbackAttempt}`}
+                                src={videoSource}
                                 poster={activeVideoFrames[0]?.preview_url || activeVideoFrames[0]?.storage_path}
                                 preload="metadata"
                                 playsInline
-                                onError={() => setPlaybackFailed(true)}
+                                onError={() => {
+                                    if (playbackAttempt === 0 && originalUrl && originalUrl !== playbackUrl) {
+                                        setPlaybackAttempt(1);
+                                        return;
+                                    }
+                                    setPlaybackFailed(true);
+                                }}
                                 controls
                                 className="w-full max-h-52 object-contain"
                             />
@@ -205,7 +231,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                                                 Identity Audit
                                             </span>
                                         )}
-                                        {(frm.selected_for_llm || aiRisk.llm_frame_ids?.includes(frm.frame_id)) && <span className="block text-[8px] px-1 rounded bg-blue-50 text-agent-blue text-center font-bold">LLM verified sample</span>}
+                                        {(frm.selected_for_llm || aiRisk.llm_frame_ids?.includes(frm.frame_id)) && <span className="block text-[8px] px-1 rounded bg-blue-50 text-agent-blue text-center font-bold">LLM assessment sample</span>}
                                         {frm.selected_for_ai && (
                                             <span className="block text-[8px] px-1 py-0.2 bg-purple-100 text-purple-800 rounded font-bold text-center">
                                                 GenAI Tested
@@ -225,44 +251,42 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                     <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
                             <CheckCircle2 className="w-3.5 h-3.5 text-verify-teal" />
-                            Defect Verification
+                            AI Defect Assessment
                         </span>
-                        <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${defectResult === 'YES' ? 'bg-status-approved/15 text-status-approved' : 'bg-status-review/15 text-status-review'}`}>
-                            {defectResult === 'YES' ? 'VERIFIED' : defectResult === 'NO' ? 'NOT VERIFIED' : 'INCONCLUSIVE'}
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded font-bold bg-status-review/15 text-status-review">
+                            {defectResult === 'YES' ? 'MODEL: YES' : defectResult === 'NO' ? 'MODEL: NO' : 'MODEL: UNCERTAIN'}
                         </span>
                     </div>
-                    <p className="text-xs text-slate">NVIDIA vision checks whether the reported defect is visible in the sampled evidence.</p>
-                    <p className="text-xs font-mono text-ink">Frames confirming defect: {verifiedFrames.length} / {assessments.length || 'Not recorded'}</p>
-                    <p className="text-xs text-slate">{defectExplanation || 'No conclusive defect assessment is recorded for this evidence.'}</p>
-                    {assessments.some(result => result.defect_verified === 'UNKNOWN') && <p className="text-xs text-status-review">At least one sampled frame was inconclusive. Verification is separate from the manipulation result and final claim decision.</p>}
+                    <p className="text-xs text-slate">AI-generated assessment only. A support agent must inspect the video before deciding whether a defect is verified.</p>
+                    <p className="text-xs font-mono text-ink">AI samples reporting a defect: {modelYesFrames.length} / {assessments.length || 'Not recorded'}</p>
+                    <p className="text-xs text-slate"><strong>Assessment summary:</strong> {assessments.length ? defectExplanation : 'No conclusive AI assessment is recorded for this evidence.'}</p>
                 </div>
                 {/* 1. Product Identity Cross-Check */}
                 <div className="bg-paper border border-slate-border rounded-md p-3.5 space-y-2">
                     <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
                             <ShieldCheck className="w-3.5 h-3.5 text-verify-teal" />
-                            <span>Catalog Identity Cross-Check</span>
+                            <span>Catalog Reference Comparison</span>
                         </span>
-                        <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${
-                            prodIdentity.match
-                                ? 'bg-status-approved/15 text-status-approved'
-                                : 'bg-status-rejected/15 text-status-rejected'
-                        }`}>
-                            {prodIdentity.match ? 'MATCH' : 'MISMATCH'}
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded font-bold bg-status-review/15 text-status-review">
+                            {modelProductMatch === 'YES' ? 'MODEL: MATCH' : modelProductMatch === 'NO' ? 'MODEL: MISMATCH' : 'INCONCLUSIVE'}
                         </span>
                     </div>
+                    <p className="text-xs text-slate">{referenceWasSent
+                        ? 'The AI compared sampled evidence with the purchased SKU catalog photo. Confirm the result before deciding.'
+                        : 'This claim predates paired catalog comparison. The source image is shown for agent review; the stored AI result did not use it.'}</p>
 
                     <div className="text-xs text-slate space-y-1">
                         <div className="flex justify-between">
-                            <span>Catalog Similarity:</span>
+                            <span>Perceptual hash similarity:</span>
                             <span className="font-mono font-semibold text-ink">
-                                {prodIdentity.similarity_score ? `${Math.round(prodIdentity.similarity_score * 100)}%` : '85%'}
+                                {Number.isFinite(prodIdentity.similarity_score) ? `${Math.round(prodIdentity.similarity_score * 100)}%` : 'Not available'}
                             </span>
                         </div>
                         <div className="flex justify-between">
                             <span>Corroboration:</span>
                             <span className="font-mono text-ink">
-                                {prodIdentity.total_frames_analyzed || 3} Frames Verified
+                                {prodIdentity.total_frames_analyzed || referenceCheck.sampled_frame_count || 0} Frames Compared
                             </span>
                         </div>
                     </div>
@@ -270,12 +294,12 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                     {/* Catalog Reference Thumbnail */}
                     {catalogReferenceUrl && (
                         <div className="pt-2 border-t border-slate-border">
-                            <div className="text-[10px] text-slate mb-1">Catalog Reference Image:</div>
+                            <div className="text-[10px] text-slate mb-1">{referenceWasSent ? 'Catalog source photo sent to the AI:' : 'Catalog source photo for agent review:'}</div>
                             <div className="flex items-center gap-2">
                                 <img
                                     src={catalogReferenceUrl}
-                                    alt="Catalog Reference"
-                                    className="w-12 h-10 object-cover rounded border border-slate-border"
+                                    alt={`Catalog source photo for SKU ${catalogSku || 'ordered product'}`}
+                                    className="w-32 h-24 object-contain rounded border border-slate-border bg-white"
                                 />
                                 <span className="text-[10px] font-mono text-ink">SKU: {catalogSku || 'Catalog Item'}</span>
                             </div>
@@ -303,8 +327,14 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
 
                     <div className="text-xs text-slate space-y-1 font-mono">
                         <div className="flex justify-between">
-                            <span>NVIDIA VLM manipulation:</span>
-                            <span className="text-ink">{aiRisk.vlm_manipulation || 'UNKNOWN'}</span>
+                            <span>NVIDIA VLM assessment:</span>
+                            <span className="text-ink">
+                                {aiRisk.vlm_manipulation === 'YES'
+                                    ? 'Manipulation detected'
+                                    : aiRisk.vlm_manipulation === 'NO'
+                                        ? 'No manipulation detected'
+                                        : 'Inconclusive'}
+                            </span>
                         </div>
                         <div className="flex justify-between">
                             <span>GenAI frames checked:</span>
@@ -313,10 +343,17 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                     </div>
 
                     <p className="text-[11px] text-slate leading-tight pt-1">
-                        Three sampled frames are checked by the vision model when available. One sampled frame is checked for GenAI. No single-frame rejection.
+                        NVIDIA assesses up to three sampled frames. Sightengine checks one sampled frame separately.
                     </p>
                     {!aiEvaluated && <p className="text-xs text-status-review">{aiRisk.error || 'No successful GenAI result is recorded for this evidence.'}</p>}
-                    {aiRisk.vlm_manipulation === 'UNKNOWN' && <p className="text-xs text-status-review">The vision model did not return a conclusive assessment. This is separate from the Sightengine GenAI score.</p>}
+                    {aiRisk.vlm_manipulation === 'UNKNOWN' && (
+                        <p className="text-xs text-status-review">
+                            {assessments.length
+                                ? `No high-confidence majority: ${highConfidenceCleanFrames}/${assessments.length} frames said “no manipulation” and ${highConfidenceManipulatedFrames}/${assessments.length} said “manipulation detected”; ${requiredManipulationVotes} matching votes are required.`
+                                : 'NVIDIA returned no usable structured assessment.'}
+                            {' '}This result is inconclusive, not evidence of manipulation. Sightengine checks one frame independently.
+                        </p>
+                    )}
                 </div>
 
                 {/* 3. Temporal Consistency & Camera Motion */}

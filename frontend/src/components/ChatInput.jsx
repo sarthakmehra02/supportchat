@@ -52,14 +52,18 @@ export const ChatInput = ({
         const imageFiles = files.filter(f => f.type.startsWith('image/') || f.name.match(/\.(jpe?g|png|webp)$/i));
 
         if (videoFiles.length > 0 && onUploadVideos) {
-            onUploadVideos(videoFiles);
+            onUploadVideos(videoFiles, input.trim());
+            setInput('');
         } else if (imageFiles.length > 0 && onUploadPhoto) {
-            onUploadPhoto(imageFiles[0]);
+            onUploadPhoto(imageFiles[0], input.trim());
+            setInput('');
         } else if (files.length > 0) {
             if (files[0].name.match(/\.(mp4|mov)$/i) && onUploadVideos) {
-                onUploadVideos([files[0]]);
+                onUploadVideos([files[0]], input.trim());
+                setInput('');
             } else if (onUploadPhoto) {
-                onUploadPhoto(files[0]);
+                onUploadPhoto(files[0], input.trim());
+                setInput('');
             }
         }
     };

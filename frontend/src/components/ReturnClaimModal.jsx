@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { waitForVideoTask } from '../services/videoPolling';
+import { isClaimClosed } from '../services/claimStatus';
 import { MessageBubble } from './MessageBubble';
 import { ChatInput } from './ChatInput';
 import { ImageUploader } from './ImageUploader';
@@ -38,6 +39,7 @@ export const ReturnClaimModal = ({
     const [processingStatus, setProcessingStatus] = useState('');
     const [processingStep, setProcessingStep] = useState('');
     const [processingProgress, setProcessingProgress] = useState(0);
+    const claimClosed = currentState === 'RESOLUTION' || isClaimClosed(claimResolution?.status);
     const chatBottomRef = useRef(null);
     const videoJobRef = useRef(null);
     useEffect(() => () => videoJobRef.current?.abort(), []);
@@ -52,7 +54,7 @@ export const ReturnClaimModal = ({
                 const sId = existingClaim.session_id || `sess_${existingClaim.id}`;
                 setSessionId(sId);
                 const isEscalated = existingClaim.status === 'flagged' || existingClaim.status === 'in_review';
-                const isResolved = ['approved', 'auto_approved', 'agent_approved', 'rejected', 'auto_rejected', 'agent_rejected'].includes(existingClaim.status);
+                const isResolved = isClaimClosed(existingClaim.status);
                 setCurrentState(isEscalated ? 'ESCALATED' : (isResolved ? 'RESOLUTION' : 'REQUEST_PHOTO'));
                 setMode(isEscalated ? 'human' : 'bot');
                 setClaimResolution(existingClaim);
@@ -70,9 +72,10 @@ export const ReturnClaimModal = ({
                     const fresh = await api.getChatHistory(sId);
                     if (fresh?.messages && fresh.messages.length > 0) {
                         setMessages(fresh.messages);
-                        if (fresh.current_state) setCurrentState(fresh.current_state);
-                        if (fresh.mode) setMode(fresh.mode);
                     }
+                    if (fresh.current_state) setCurrentState(fresh.current_state);
+                    if (fresh.mode) setMode(fresh.mode);
+                    if (fresh.claim_status) setClaimResolution(prev => ({ ...(prev || {}), status: fresh.claim_status }));
                 } catch (err) {
                     if (err.status === 404) { setSessionExpired(true); setSessionId(null); }
                 }
@@ -167,28 +170,27 @@ export const ReturnClaimModal = ({
     // Polling for live agent messages or claim adjudication
     useEffect(() => {
         if (!sessionId || !isOpen) return;
-        if (mode !== 'human' && (!claimResolution || claimResolution.status !== 'flagged')) return;
+        if (claimClosed || (mode !== 'human' && (!claimResolution || claimResolution.status !== 'flagged'))) return;
 
         const interval = setInterval(async () => {
             try {
                 const history = await api.getChatHistory(sessionId);
-                if (history && history.messages && history.messages.length > messages.length) {
-                    setMessages(history.messages);
-                    if (history.mode) setMode(history.mode);
-                    if (history.current_state) setCurrentState(history.current_state);
-                }
+                if (history?.messages && history.messages.length > messages.length) setMessages(history.messages);
+                if (history?.mode) setMode(history.mode);
+                if (history?.current_state) setCurrentState(history.current_state);
+                if (history?.claim_status) setClaimResolution(prev => ({ ...(prev || {}), status: history.claim_status }));
             } catch (err) {
                 if (err.status === 404) { setSessionExpired(true); setSessionId(null); clearInterval(interval); }
             }
         }, 2500);
 
         return () => clearInterval(interval);
-    }, [sessionId, mode, messages.length, claimResolution, isOpen]);
+    }, [sessionId, mode, messages.length, claimResolution?.status, claimClosed, isOpen]);
 
     if (!isOpen) return null;
 
     const handleSendMessage = async (text) => {
-        if (!sessionId || isProcessing) return;
+        if (!sessionId || isProcessing || claimClosed) return;
 
         const userMsg = { sender: 'customer', text, timestamp: new Date().toISOString() };
         setMessages((prev) => [...prev, userMsg]);
@@ -212,6 +214,13 @@ export const ReturnClaimModal = ({
                 if (onClaimCreated) onClaimCreated(res);
             }
         } catch (err) {
+            if (err.status === 409) {
+                setMessages(prev => prev.filter(message => message !== userMsg));
+                setCurrentState('RESOLUTION');
+                setMode('bot');
+                setShowPhotoUploader(false);
+                return;
+            }
             console.error('Error sending message:', err);
             setMessages((prev) => [
                 ...prev,
@@ -226,8 +235,8 @@ export const ReturnClaimModal = ({
         }
     };
 
-    const handleVideoUpload = async (files) => {
-        if (!sessionId || !files || files.length === 0 || videoJobRef.current) return;
+    const handleVideoUpload = async (files, defectDescription = '') => {
+        if (!sessionId || claimClosed || !files || files.length === 0 || videoJobRef.current) return;
         const controller = new AbortController();
         videoJobRef.current = controller;
         setIsProcessing(true);
@@ -248,7 +257,7 @@ export const ReturnClaimModal = ({
         ]);
 
         try {
-            const uploadRes = await api.uploadVideos(sessionId, files);
+            const uploadRes = await api.uploadVideos(sessionId, files, false, defectDescription);
             const taskId = uploadRes.task_id;
 
             const finalRes = await waitForVideoTask(signal => api.getVideoStatus(taskId, signal), {
@@ -282,8 +291,8 @@ export const ReturnClaimModal = ({
         }
     };
 
-    const handleImageUpload = async (file) => {
-        if (!sessionId) return;
+    const handleImageUpload = async (file, defectDescription = '') => {
+        if (!sessionId || claimClosed) return;
         setIsProcessing(true);
         setShowPhotoUploader(false);
 
@@ -299,7 +308,7 @@ export const ReturnClaimModal = ({
         ]);
 
         try {
-            const res = await api.uploadImage(sessionId, file);
+            const res = await api.uploadImage(sessionId, file, defectDescription);
             setCurrentState(res.current_state || 'RESOLUTION');
             if (res.mode) setMode(res.mode);
             setClaimResolution(res);
@@ -324,6 +333,7 @@ export const ReturnClaimModal = ({
     };
 
     const getQuickReplies = () => {
+        if (claimClosed) return [];
         if (currentState === 'GREETING') {
             return [
                 { label: 'What is return window?', text: 'What is the return window for my product?' },
@@ -344,7 +354,7 @@ export const ReturnClaimModal = ({
                 { label: 'Speak with Specialist', text: 'I want to speak with a live specialist' }
             ];
         }
-        if (currentState === 'RESOLUTION' || currentState === 'ESCALATED') {
+        if (currentState === 'ESCALATED') {
             return [
                 { label: 'What are next steps?', text: 'What are the next steps for my refund?' },
                 { label: 'Close Window', text: 'Thank you' }
@@ -361,7 +371,7 @@ export const ReturnClaimModal = ({
                 <div className="bg-paper border-b border-slate-border px-5 py-3.5 flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-3 min-w-0">
                         <div className="w-8 h-8 rounded-lg bg-surface border border-slate-border flex items-center justify-center text-verify-teal shrink-0">
-                            {mode === 'human' ? (
+                            {mode === 'human' && !claimClosed ? (
                                 <UserCheck className="w-4 h-4 text-agent-blue" />
                             ) : (
                                 <RotateCcw className="w-4 h-4 text-verify-teal" />
@@ -374,7 +384,7 @@ export const ReturnClaimModal = ({
                                 </h2>
                                 {sessionExpired ? (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-paper text-slate border border-slate-border">ARCHIVED TRANSCRIPT</span>
-                                ) : mode === 'human' ? (
+                                ) : mode === 'human' && !claimClosed ? (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-100 text-agent-blue border border-blue-200">
                                         LIVE SPECIALIST
                                     </span>
@@ -424,7 +434,7 @@ export const ReturnClaimModal = ({
                 <StateProgressBar currentState={currentState} />
 
                 {/* Handover Notice Banner */}
-                {mode === 'human' && !sessionExpired && (
+                {mode === 'human' && !claimClosed && !sessionExpired && (
                     <div className="bg-blue-50 border-b border-blue-200 px-4 py-2 flex items-center justify-between text-xs text-agent-blue shrink-0">
                         <div className="flex items-center gap-2">
                             <UserCheck className="w-4 h-4 shrink-0" />
@@ -498,7 +508,7 @@ export const ReturnClaimModal = ({
                     )}
 
                     {/* Evidence Photo/Video Uploader inside scrollable body so it naturally scrolls without clipping */}
-                    {(currentState === 'REQUEST_PHOTO' || showPhotoUploader || (isProcessing && processingStep)) && (
+                    {!claimClosed && (currentState === 'REQUEST_PHOTO' || showPhotoUploader || (isProcessing && processingStep)) && (
                         <div className="p-3.5 bg-surface border border-slate-border rounded-lg shadow-sm space-y-2 mt-2">
                             <div className="flex items-center justify-between mb-1">
                                 <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
@@ -530,7 +540,7 @@ export const ReturnClaimModal = ({
                 </div>
 
                 {/* Quick Reply Chips */}
-                {getQuickReplies().length > 0 && !isProcessing && !sessionExpired && (
+                {getQuickReplies().length > 0 && !isProcessing && !sessionExpired && !claimClosed && (
                     <div className="px-4 py-2 bg-surface border-t border-slate-border flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
                         {getQuickReplies().map((qr, i) => (
                             <button
@@ -546,7 +556,11 @@ export const ReturnClaimModal = ({
 
                 {/* Chat Input Bar */}
                 <div className="shrink-0 bg-surface">
-                    <ChatInput
+                    {claimClosed ? (
+                        <p className="px-5 py-4 text-sm text-slate border-t border-slate-border">
+                            This claim is closed. Choose New Inquiry to start another conversation.
+                        </p>
+                    ) : <ChatInput
                         onSend={handleSendMessage}
                         disabled={isProcessing || !sessionId || sessionExpired}
                         isProcessing={isProcessing}
@@ -560,7 +574,7 @@ export const ReturnClaimModal = ({
                         }}
                         onUploadVideos={handleVideoUpload}
                         onUploadPhoto={handleImageUpload}
-                    />
+                    />}
                 </div>
             </div>
         </div>

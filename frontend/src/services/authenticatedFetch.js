@@ -17,9 +17,10 @@ export function createAuthenticatedFetch({ auth, fetchImpl = fetch, getDevToken 
         const devToken = getDevToken();
         const token = data?.session?.access_token || devToken;
         if (!token) return expired();
+        const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
         const send = (accessToken) => fetchImpl(url, {
             ...options,
-            headers: { 'Content-Type': 'application/json', ...options.headers, Authorization: `Bearer ${accessToken}` },
+            headers: { ...(isFormData ? {} : { 'Content-Type': 'application/json' }), ...options.headers, Authorization: `Bearer ${accessToken}` },
         });
         const response = await send(token);
         if (response.status !== 401) return response;

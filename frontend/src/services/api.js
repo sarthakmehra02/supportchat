@@ -26,7 +26,7 @@ export const api = {
             order_amount: orderAmount,
             reset: Boolean(reset)
         };
-        const res = await fetch(`${API_BASE}/chat/start`, {
+        const res = await authenticatedFetch(`${API_BASE}/chat/start`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -36,7 +36,7 @@ export const api = {
     },
 
     async sendMessage(sessionId, message) {
-        const res = await fetch(`${API_BASE}/chat/message`, {
+        const res = await authenticatedFetch(`${API_BASE}/chat/message`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ session_id: sessionId, message })
@@ -45,9 +45,12 @@ export const api = {
         return res.json();
     },
 
-    async uploadVideos(sessionId, files, sync = false) {
+    async uploadVideos(sessionId, files, sync = false, defectDescription = '') {
         const formData = new FormData();
         formData.append('session_id', sessionId);
+        if (defectDescription.trim()) {
+            formData.append('defect_description', defectDescription.trim());
+        }
         if (sync) {
             formData.append('sync', 'true');
         }
@@ -55,7 +58,7 @@ export const api = {
             formData.append('files', file);
         }
 
-        const res = await fetch(`${API_BASE}/chat/upload-video`, {
+        const res = await authenticatedFetch(`${API_BASE}/chat/upload-video`, {
             method: 'POST',
             body: formData
         });
@@ -71,25 +74,28 @@ export const api = {
     },
 
     async getVideoStatus(taskId, signal) {
-        const res = await fetch(`${API_BASE}/chat/video-status/${encodeURIComponent(taskId)}`, { signal });
+        const res = await authenticatedFetch(`${API_BASE}/chat/video-status/${encodeURIComponent(taskId)}`, { signal });
         if (!res.ok) throw new Error('Failed to retrieve video verification status');
         return res.json();
     },
 
     async getSessionVideoStatus(sessionId) {
-        const res = await fetch(`${API_BASE}/chat/video-session-status/${encodeURIComponent(sessionId)}`);
+        const res = await authenticatedFetch(`${API_BASE}/chat/video-session-status/${encodeURIComponent(sessionId)}`);
         if (!res.ok) throw new Error('Failed to retrieve session video status');
         return res.json();
     },
 
-    async uploadImage(sessionId, file) {
+    async uploadImage(sessionId, file, defectDescription = '') {
         const formData = new FormData();
         formData.append('session_id', sessionId);
+        if (defectDescription.trim()) {
+            formData.append('defect_description', defectDescription.trim());
+        }
         if (file) {
             formData.append('file', file);
         }
 
-        const res = await fetch(`${API_BASE}/chat/upload-image`, {
+        const res = await authenticatedFetch(`${API_BASE}/chat/upload-image`, {
             method: 'POST',
             body: formData
         });
@@ -98,7 +104,7 @@ export const api = {
     },
 
     async getChatHistory(sessionId) {
-        const res = await fetch(`${API_BASE}/chat/history/${encodeURIComponent(sessionId)}`);
+        const res = await authenticatedFetch(`${API_BASE}/chat/history/${encodeURIComponent(sessionId)}`);
         if (!res.ok) {
             const error = new Error(res.status === 404 ? 'This chat session has expired. Please start a new inquiry.' : 'Failed to retrieve chat history');
             error.status = res.status;
@@ -108,7 +114,7 @@ export const api = {
     },
 
     async escalateToHuman(sessionId, reason = 'Customer requested live specialist') {
-        const res = await fetch(`${API_BASE}/chat/handover`, {
+        const res = await authenticatedFetch(`${API_BASE}/chat/handover`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ session_id: sessionId, reason })
@@ -118,7 +124,7 @@ export const api = {
     },
 
     async sendAgentMessage(sessionId, agentId, agentName, message) {
-        const res = await fetch(`${API_BASE}/chat/agent-message`, {
+        const res = await authenticatedFetch(`${API_BASE}/chat/agent-message`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -326,7 +332,7 @@ export const api = {
     },
 
     async rateAgent(claimId, agentId, customerId, rating, comment = '') {
-        const res = await fetch(`${API_BASE}/chat/rate-agent`, {
+        const res = await authenticatedFetch(`${API_BASE}/chat/rate-agent`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

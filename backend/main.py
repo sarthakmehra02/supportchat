@@ -6,7 +6,7 @@ import datetime
 # Ensure project root is in sys.path when running from inside backend/
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Dict, List
 
@@ -113,16 +113,40 @@ if os.path.exists(seed_dir):
     app.mount("/seed", StaticFiles(directory=seed_dir), name="seed")
 
 @app.get('/api/media/playback/{filename}')
-def video_playback(filename: str):
+def video_playback(filename: str, request: Request):
     if filename != Path(filename).name or Path(filename).suffix.lower() not in {'.mp4', '.mov'}:
         raise HTTPException(status_code=404, detail='Video evidence not found')
     try:
-        url = evidence_storage.playback_url(filename)
+        data = evidence_storage.playback_bytes(filename)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail='Video evidence not found')
     except Exception:
         raise HTTPException(status_code=503, detail='Video preview could not be prepared. Download the original evidence instead.')
-    return RedirectResponse(url, status_code=307)
+
+    headers = {'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=300'}
+    range_header = request.headers.get('range')
+    if range_header:
+        try:
+            unit, byte_range = range_header.split('=', 1)
+            if unit != 'bytes' or ',' in byte_range:
+                raise ValueError('Unsupported byte range')
+            start_text, end_text = byte_range.split('-', 1)
+            size = len(data)
+            start = int(start_text) if start_text else max(0, size - int(end_text))
+            end = int(end_text) if end_text and start_text else size - 1
+            if start < 0 or end < start or start >= size:
+                raise ValueError('Range is not satisfiable')
+            end = min(end, size - 1)
+            headers.update({
+                'Content-Range': f'bytes {start}-{end}/{size}',
+                'Content-Length': str(end - start + 1),
+            })
+            return Response(content=data[start:end + 1], status_code=206, media_type='video/mp4', headers=headers)
+        except (ValueError, TypeError):
+            return Response(status_code=416, headers={'Content-Range': f'bytes */{len(data)}'})
+
+    headers['Content-Length'] = str(len(data))
+    return Response(content=data, media_type='video/mp4', headers=headers)
 
 @app.get('/api/media/{kind}/{filename}')
 def evidence_media(kind: str, filename: str):

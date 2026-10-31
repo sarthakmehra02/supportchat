@@ -2,10 +2,12 @@
 Full Forensic Decision Matrix Pipeline:
 Orchestrates Layer 0 (Policy), Layer 1 (Forensics), Layer 2 (VLM), Layer 3 (Sightengine), and Layer 4 (Product Identity).
 Applies strict Decision Matrix: AUTO_APPROVE | AUTO_REJECT | IN_REVIEW with standardized reason codes.
-Enforces rule #1: Fail-Closed to IN_REVIEW on any UNKNOWN or API anomaly.
+Unknowns and API anomalies fail closed to IN_REVIEW unless a high Sightengine
+synthetic score independently meets the configured auto-rejection threshold.
 Extends verification to multi-video evidence with:
 - Temporal consistency assessment across frames.
-- False-positive prevention: No single frame rejection for AI or identity.
+- High-confidence Sightengine synthetic signals are auto-rejected; moderate or
+  inconclusive signals are routed to agent review.
 - Multi-video aggregation linked to claim record.
 """
 
@@ -22,6 +24,8 @@ from backend.services.policy_service import policy_engine
 from backend.services.defect_taxonomy import defect_taxonomy
 from backend.services.llm_service import llm_service
 from backend.services.video_processing import video_service, VideoFrameInfo
+
+SIGHTENGINE_AUTO_REJECT_THRESHOLD = 70
 
 class DecisionMatrixEngine:
     @classmethod
@@ -189,11 +193,14 @@ class DecisionMatrixEngine:
                 }
 
         # ── LAYER 2: VLM Anti-Hallucination Analysis ──
+        catalog_reference_image = product_identity_service.get_reference_image_bytes(expected_sku)
         vlm_res = vision_service.analyze_image(
             image_path_or_bytes=image_bytes or image_url,
             expected_product=expected_product,
             defect_description=defect_description,
-            claim_id=claim_id
+            claim_id=claim_id,
+            reference_image_bytes=catalog_reference_image,
+            expected_sku=expected_sku
         )
         flags.extend(vlm_res.get("flags", []))
 
@@ -239,6 +246,10 @@ class DecisionMatrixEngine:
             }
         vlm_res["sightengine"] = sightengine_res
         se_pct = sightengine_res.get("percentage", 0)
+        if not sightengine_res.get("success") or se_pct is None:
+            reason_codes.append("AI_DETECTION_UNKNOWN")
+            flags.append("Synthetic-content check was inconclusive; specialist review required.")
+            weighted_fraud_score += 15
 
         if se_pct >= 70:
             reason_codes.append("HIGH_CONFIDENCE_AI_GENERATED")
@@ -260,12 +271,44 @@ class DecisionMatrixEngine:
             reason_codes.append("CATALOG_IDENTITY_MISMATCH")
             flags.extend(l4_res.get("flags", []))
             weighted_fraud_score += 50
+        l4_res["catalog_reference_image_provided"] = bool(catalog_reference_image)
+        l4_res["catalog_sku"] = expected_sku
+        l4_res["model_reference_check"] = {
+            "product_match": raw_vlm.get("product_match", "UNKNOWN") if catalog_reference_image else "UNKNOWN",
+            "reference_image_provided": bool(catalog_reference_image),
+            "reference_sku": expected_sku
+        }
+        if not catalog_reference_image:
+            reason_codes.append("CATALOG_REFERENCE_UNAVAILABLE")
+            flags.append("Catalog reference photo unavailable; exact product identity requires agent review.")
 
         # Final score normalization (0 to 100)
         final_fraud_score = max(0, min(100, weighted_fraud_score))
 
         # ── DECISION MATRIX RESOLUTION ──
         is_repeat_abuser = not policy_res.get("not_repeat_abuser", True)
+
+        # Sightengine evaluates exactly one sampled frame. A high score is the
+        # configured synthetic-evidence rejection signal and takes precedence
+        # over the generic uncertainty/repeat-claim review path.
+        if high_ai_frames_count >= 1:
+            return cls._build_video_decision_payload(
+                decision="AUTO_REJECT",
+                status="auto_rejected",
+                fraud_score=max(85, final_fraud_score),
+                confidence=evidence_confidence,
+                reason_codes=reason_codes,
+                flags=flags,
+                policy_res=policy_res,
+                taxonomy_res=taxonomy_res,
+                product_id_res=prod_identity_res,
+                ai_risk_res=ai_content_risk,
+                temporal_res=video_consistency_res,
+                videos_summary=videos_summary,
+                frames_summary=frames_summary,
+                image_evidence_res=image_evidence_res,
+                errors=processing_errors
+            )
 
         # 0. REPEAT ABUSER PRIORITY — escalate to specialist queue before AI auto-reject
         if is_repeat_abuser:
@@ -302,10 +345,65 @@ class DecisionMatrixEngine:
         has_mismatch = any("MISMATCH" in code for code in reason_codes)
         has_unverified = any("DEFECT_UNVERIFIED" in code for code in reason_codes)
 
+        clear_product_mismatch = (
+            call_a == "NO"
+            and raw_vlm.get("confidence") == "high"
+            and l4_res.get("match") is False
+            and bool(catalog_reference_image)
+            and sightengine_res.get("success")
+            and se_pct < 30
+            and call_c == "NO"
+            and policy_res.get("all_passed", False)
+        )
+        if clear_product_mismatch:
+            reason_codes.append("CORROBORATED_CATALOG_PRODUCT_MISMATCH")
+            return {
+                "decision": "AUTO_REJECT",
+                "status": "auto_rejected",
+                "fraud_score": max(85, final_fraud_score),
+                "reason_codes": reason_codes,
+                "flags": flags + ["The evidence does not match the purchased SKU in both catalog comparison checks."],
+                "policy_check": policy_res,
+                "taxonomy": taxonomy_res,
+                "exif_data": layer1_res.get("exif", {}),
+                "vision_analysis": vlm_res
+            }
+
+        clear_no_defect = (
+            call_b == "NO"
+            and raw_vlm.get("confidence") == "high"
+            and call_a == "YES"
+            and bool(catalog_reference_image)
+            and l4_res.get("match") is True
+            and sightengine_res.get("success")
+            and se_pct < 30
+            and call_c == "NO"
+            and policy_res.get("all_passed", False)
+        )
+        if clear_no_defect:
+            reason_codes.append("CLEAR_EVIDENCE_DEFECT_NOT_PRESENT")
+            return {
+                "decision": "AUTO_REJECT",
+                "status": "auto_rejected",
+                "fraud_score": max(75, final_fraud_score),
+                "reason_codes": reason_codes,
+                "flags": flags + ["High-confidence evidence shows the reported defect is not present."],
+                "policy_check": policy_res,
+                "taxonomy": taxonomy_res,
+                "exif_data": layer1_res.get("exif", {}),
+                "vision_analysis": vlm_res
+            }
+
         if (
             has_unknown
             or has_mismatch
             or has_unverified
+            or call_a != "YES"
+            or call_b != "YES"
+            or raw_vlm.get("confidence") != "high"
+            or not catalog_reference_image
+            or not sightengine_res.get("success")
+            or se_pct >= 30
             or final_fraud_score > auto_approve_max_score
             or not policy_res.get("all_passed", False)
         ):
@@ -321,7 +419,6 @@ class DecisionMatrixEngine:
                 "vision_analysis": vlm_res
             }
 
-        # 3. AUTO_APPROVE Criteria
         reason_codes.append("ALL_LAYERS_VERIFIED_CLEAN")
         return {
             "decision": "AUTO_APPROVE",
@@ -357,8 +454,9 @@ class DecisionMatrixEngine:
         - Validation of multiple videos (max 3, max 6s each, max 18s total).
         - Multi-video frame aggregation and deduplication.
         - Separate assessment fields: Product Identity, AI Generation, Video Consistency, Image Evidence.
-        - Strict false-positive prevention rules:
-          * No rejection solely from 1 AI frame.
+        - Strict evidence rules:
+          * A Sightengine synthetic score at or above the high-risk threshold is auto-rejected.
+          * Moderate scores, provider failures, and uncertain evidence go to agent review.
           * No rejection solely from 1 product identity outlier frame.
           * No rejection solely from lighting or blur.
           * No penalty for missing EXIF metadata in video.
@@ -551,6 +649,13 @@ class DecisionMatrixEngine:
             weighted_fraud_score += 35
 
         # ── STEP 3: Product Identity Verification (Layer 4) across frames ──
+        # Pair sampled evidence with the actual purchased SKU's catalog photo.
+        # A category-level resemblance alone is not exact product identity.
+        catalog_reference_image = product_identity_service.get_reference_image_bytes(expected_sku)
+        if not catalog_reference_image:
+            reason_codes.append("CATALOG_REFERENCE_UNAVAILABLE")
+            flags.append("Catalog reference photo unavailable; exact product identity requires agent review.")
+
         prod_identity_res = product_identity_service.verify_multi_frame_identity(
             frame_items=identity_frames,
             expected_sku=expected_sku,
@@ -593,7 +698,9 @@ class DecisionMatrixEngine:
                 image_path_or_bytes=frm.frame_bytes,
                 expected_product=expected_product,
                 defect_description=defect_description,
-                claim_id=claim_id
+                claim_id=claim_id,
+                reference_image_bytes=catalog_reference_image,
+                expected_sku=expected_sku
             )
             vlm_results.append(vlm_res)
 
@@ -614,19 +721,67 @@ class DecisionMatrixEngine:
 
         def aggregate_closed_set(field: str) -> str:
             values = [r.get(field, "UNKNOWN") for r in raw_vlm_results]
-            if not values:
-                return 'UNKNOWN'
-            if "YES" in values:
-                return "YES"
-            if "UNKNOWN" in values:
-                return "UNKNOWN"
-            return "NO"
+            required_votes = len(values) // 2 + 1
+            confidences = [r.get("confidence", "low") for r in raw_vlm_results]
+            for decision in ("YES", "NO"):
+                if values.count(decision) >= required_votes:
+                    if field in {"product_match", "defect_verified", "manipulation_detected"}:
+                        qualified = sum(
+                            value == decision and confidence == "high"
+                            for value, confidence in zip(values, confidences)
+                        )
+                        if qualified < required_votes:
+                            return "UNKNOWN"
+                    return decision
+            return "UNKNOWN"
 
         call_b = aggregate_closed_set("defect_verified")
         call_c = aggregate_closed_set("manipulation_detected")
         raw_vlm = dict(primary_vlm.get("raw_decision", {}))
         raw_vlm["defect_verified"] = call_b
         raw_vlm["manipulation_detected"] = call_c
+        reference_product_check = {
+            "product_match": aggregate_closed_set("product_match") if catalog_reference_image else "UNKNOWN",
+            "reference_image_provided": bool(catalog_reference_image),
+            "reference_sku": expected_sku,
+            "sampled_frame_count": len(raw_vlm_results),
+            "frame_assessments": [
+                {
+                    "frame_id": frame.frame_id,
+                    "product_match": result.get("raw_decision", {}).get("product_match", "UNKNOWN"),
+                    "confidence": result.get("raw_decision", {}).get("confidence", "low"),
+                    "reasoning": result.get("raw_decision", {}).get("reasoning", "")
+                }
+                for frame, result in zip(analysis_frames, vlm_results)
+            ]
+        }
+        prod_identity_res["catalog_reference_check"] = reference_product_check
+        prod_identity_res["catalog_reference_image_provided"] = bool(catalog_reference_image)
+        prod_identity_res["catalog_sku"] = expected_sku
+        model_product_match = reference_product_check["product_match"]
+        hash_product_match = prod_identity_res.get("match")
+        if (
+            not catalog_reference_image
+            or model_product_match == "UNKNOWN"
+            or (hash_product_match is False and model_product_match == "YES")
+        ):
+            prod_identity_res["match"] = None
+            prod_identity_res["confidence"] = "low"
+            if hash_product_match is False and model_product_match == "YES":
+                prod_identity_res.setdefault("flags", []).append(
+                    "Catalog comparisons disagree; exact product identity is inconclusive and requires agent review."
+                )
+        else:
+            prod_identity_res["match"] = model_product_match == "YES"
+            prod_identity_res["confidence"] = "high"
+            if model_product_match == "YES":
+                reason_codes[:] = [code for code in reason_codes if code != "PRODUCT_IDENTITY_UNKNOWN"]
+        if model_product_match == "NO" and "CATALOG_IDENTITY_MISMATCH" not in reason_codes:
+            reason_codes.append("CATALOG_IDENTITY_MISMATCH")
+            weighted_fraud_score += 55
+        elif model_product_match == "UNKNOWN" and "PRODUCT_IDENTITY_UNKNOWN" not in reason_codes:
+            reason_codes.append("PRODUCT_IDENTITY_UNKNOWN")
+            weighted_fraud_score += 15
         for result in vlm_results:
             flags.extend(flag for flag in result.get('flags', [])
                          if not (call_b == 'YES' and str(flag).startswith('Defect Unverified:')))
@@ -648,9 +803,10 @@ class DecisionMatrixEngine:
         elif call_b == "YES":
             weighted_fraud_score = max(0, weighted_fraud_score - 10)
 
-        # False-positive prevention: Count how many frames exceeded high threshold
-        high_ai_frames_count = sum(1 for s in ai_frame_scores if s >= 70)
-        moderate_ai_frames_count = sum(1 for s in ai_frame_scores if 30 <= s < 70)
+        # Sightengine checks one representative frame; its configured high signal
+        # is sufficient for rejection, while the moderate band remains advisory.
+        high_ai_frames_count = sum(1 for s in ai_frame_scores if s >= SIGHTENGINE_AUTO_REJECT_THRESHOLD)
+        moderate_ai_frames_count = sum(1 for s in ai_frame_scores if 30 <= s < SIGHTENGINE_AUTO_REJECT_THRESHOLD)
 
         ai_content_risk = {
             "llm_frame_ids": [f.frame_id for f in analysis_frames],
@@ -670,14 +826,15 @@ class DecisionMatrixEngine:
             reason_codes.append('AI_DETECTION_UNKNOWN')
             flags.append('AI generation check unavailable; specialist review required.')
 
-        if high_ai_frames_count >= 2:
-            # Corroborated across multiple frames
+        if high_ai_frames_count >= 1:
             reason_codes.append("HIGH_CONFIDENCE_AI_GENERATED")
-            ai_content_risk["flags"].append(f"Sightengine GenAI score corroborated high across {high_ai_frames_count} video frames (median: {median_ai_score}%)")
+            ai_content_risk["flags"].append(
+                f"Sightengine synthetic confidence {max(ai_frame_scores):.0f}% meets the "
+                f"{SIGHTENGINE_AUTO_REJECT_THRESHOLD}% auto-rejection threshold."
+            )
             flags.extend(ai_content_risk["flags"])
             weighted_fraud_score += 65
-        elif high_ai_frames_count == 1 or moderate_ai_frames_count >= 1:
-            # Single outlier frame or moderate confidence -> NEVER auto-reject, trigger human review
+        elif moderate_ai_frames_count >= 1:
             reason_codes.append("MODERATE_AI_RISK")
             ai_content_risk["flags"].append(f"Advisory: Moderate AI generation signal (score {median_ai_score}%), requires specialist verification.")
             flags.extend(ai_content_risk["flags"])
@@ -702,6 +859,32 @@ class DecisionMatrixEngine:
         # ── STEP 6: Decision Matrix Resolution with False-Positive Prevention ──
         is_repeat_abuser = not policy_res.get("not_repeat_abuser", True)
 
+        # A high Sightengine score is a hard synthetic-evidence rejection rule.
+        # Apply it before repeat-claim and uncertainty routing so a 99% result
+        # cannot remain in the specialist queue.
+        if high_ai_frames_count >= 1:
+            reason_codes.append("HIGH_CONFIDENCE_AI_GENERATED")
+            return cls._build_video_decision_payload(
+                decision="AUTO_REJECT",
+                status="auto_rejected",
+                fraud_score=max(85, final_fraud_score),
+                confidence=evidence_confidence,
+                reason_codes=list(dict.fromkeys(reason_codes)),
+                flags=flags + [
+                    f"Sightengine synthetic confidence {max(ai_frame_scores):.0f}% meets the "
+                    f"{SIGHTENGINE_AUTO_REJECT_THRESHOLD}% auto-rejection threshold."
+                ],
+                policy_res=policy_res,
+                taxonomy_res=taxonomy_res,
+                product_id_res=prod_identity_res,
+                ai_risk_res=ai_content_risk,
+                temporal_res=video_consistency_res,
+                videos_summary=videos_summary,
+                frames_summary=frames_summary,
+                image_evidence_res=image_evidence_res,
+                errors=processing_errors
+            )
+
         # 0. Repeat Abuser check -> Escalates to Human Specialist
         if is_repeat_abuser:
             reason_codes.append("REPEAT_CLAIM_ABUSE_RULE")
@@ -724,12 +907,84 @@ class DecisionMatrixEngine:
                 errors=processing_errors
             )
 
-        # 1. AUTO_REJECT: ONLY on corroborated, strong evidence
-        # Rule: Never auto-reject from 1 frame! Requires corroborated mismatch or corroborated high AI
-        corroborated_identity_mismatch = (prod_identity_res.get("match") is False and prod_identity_res.get("confidence") == "high")
-        corroborated_ai_generation = (high_ai_frames_count >= 2 and call_c == "YES" and raw_vlm.get("confidence") == "high")
+        # 1. AUTO_REJECT: only a corroborated product identity mismatch remains
+        # subject to the multi-frame corroboration requirement.
+        product_confident_votes = sum(
+            result.get("raw_decision", {}).get("product_match") == "YES"
+            and result.get("raw_decision", {}).get("confidence") == "high"
+            for result in vlm_results
+        )
+        product_mismatch_confident_votes = sum(
+            result.get("raw_decision", {}).get("product_match") == "NO"
+            and result.get("raw_decision", {}).get("confidence") == "high"
+            for result in vlm_results
+        )
+        clean_manipulation_votes = sum(
+            result.get("raw_decision", {}).get("manipulation_detected") == "NO"
+            and result.get("raw_decision", {}).get("confidence") == "high"
+            for result in vlm_results
+        )
+        manipulated_confident_votes = sum(
+            result.get("raw_decision", {}).get("manipulation_detected") == "YES"
+            and result.get("raw_decision", {}).get("confidence") == "high"
+            for result in vlm_results
+        )
+        defect_confident_votes = sum(
+            result.get("raw_decision", {}).get("defect_verified") == "YES"
+            and result.get("raw_decision", {}).get("confidence") == "high"
+            for result in vlm_results
+        )
+        intact_confident_votes = sum(
+            result.get("raw_decision", {}).get("defect_verified") == "NO"
+            and result.get("raw_decision", {}).get("confidence") == "high"
+            for result in vlm_results
+        )
+        frame_count = len(vlm_results)
+        corroborated_identity_mismatch = (
+            frame_count >= 3
+            and product_mismatch_confident_votes == frame_count
+            and prod_identity_res.get("match") is False
+        )
+        clear_no_defect = (
+            sum(
+                result.get("raw_decision", {}).get("defect_verified") == "NO"
+                and result.get("raw_decision", {}).get("confidence") == "high"
+                for result in vlm_results
+            ) == frame_count
+            and frame_count >= 3
+            and product_confident_votes == frame_count
+            and model_product_match == "YES"
+            and prod_identity_res.get("match") is True
+            and call_c == "NO"
+            and clean_manipulation_votes == frame_count
+            and bool(ai_frame_scores)
+            and max(ai_frame_scores) < 30
+            and evidence_confidence == "high"
+            and not temporal_anomalies
+            and policy_res.get("all_passed", False)
+        )
 
-        if corroborated_identity_mismatch or corroborated_ai_generation:
+        if clear_no_defect:
+            reason_codes.append("CLEAR_EVIDENCE_DEFECT_NOT_PRESENT")
+            return cls._build_video_decision_payload(
+                decision="AUTO_REJECT",
+                status="auto_rejected",
+                fraud_score=max(75, final_fraud_score),
+                confidence=evidence_confidence,
+                reason_codes=reason_codes,
+                flags=flags + ["High-confidence video evidence shows the reported defect is not present."],
+                policy_res=policy_res,
+                taxonomy_res=taxonomy_res,
+                product_id_res=prod_identity_res,
+                ai_risk_res=ai_content_risk,
+                temporal_res=video_consistency_res,
+                videos_summary=videos_summary,
+                frames_summary=frames_summary,
+                image_evidence_res=image_evidence_res,
+                errors=processing_errors
+            )
+
+        if corroborated_identity_mismatch:
             return cls._build_video_decision_payload(
                 decision="AUTO_REJECT",
                 status="auto_rejected",
@@ -750,7 +1005,7 @@ class DecisionMatrixEngine:
 
         # 2. IN_REVIEW: Fail-closed on uncertainty, low confidence, single frame flags, or moderate risk
         has_unknown = any(code.endswith("_UNKNOWN") or code.endswith("_INDETERMINATE") for code in reason_codes)
-        has_moderate_ai = "MODERATE_AI_RISK" in reason_codes or high_ai_frames_count == 1
+        has_moderate_ai = "MODERATE_AI_RISK" in reason_codes or moderate_ai_frames_count >= 1
         has_temporal_issue = "TEMPORAL_INCONSISTENCY" in reason_codes
         has_unverified = any("DEFECT_UNVERIFIED" in code for code in reason_codes)
         has_outlier_id = prod_identity_res.get("mismatch_count", 0) > 0 and prod_identity_res.get("match") is True
@@ -783,7 +1038,43 @@ class DecisionMatrixEngine:
                 errors=processing_errors
             )
 
-        # 3. AUTO_APPROVE: Clean verified video evidence
+        strong_positive_evidence = (
+            frame_count >= 3
+            and defect_confident_votes == frame_count
+            and product_confident_votes == frame_count
+            and clean_manipulation_votes == frame_count
+            and model_product_match == "YES"
+            and catalog_reference_image is not None
+            and call_b == "YES"
+            and call_c == "NO"
+            and bool(ai_frame_scores)
+            and max(ai_frame_scores) < 30
+            and evidence_confidence == "high"
+            and not temporal_anomalies
+            and policy_res.get("all_passed", False)
+            and final_fraud_score <= auto_approve_max_score
+            and prod_identity_res.get("match") is True
+        )
+        if not strong_positive_evidence:
+            reason_codes.append("MEDIUM_OR_UNCERTAIN_EVIDENCE_REQUIRES_AGENT")
+            return cls._build_video_decision_payload(
+                decision="IN_REVIEW",
+                status="flagged",
+                fraud_score=final_fraud_score,
+                confidence=evidence_confidence,
+                reason_codes=reason_codes,
+                flags=flags + ["Evidence is mixed or inconclusive; agent review is required."],
+                policy_res=policy_res,
+                taxonomy_res=taxonomy_res,
+                product_id_res=prod_identity_res,
+                ai_risk_res=ai_content_risk,
+                temporal_res=video_consistency_res,
+                videos_summary=videos_summary,
+                frames_summary=frames_summary,
+                image_evidence_res=image_evidence_res,
+                errors=processing_errors
+            )
+
         reason_codes.append("ALL_LAYERS_VERIFIED_CLEAN")
         return cls._build_video_decision_payload(
             decision="AUTO_APPROVE",
@@ -791,7 +1082,7 @@ class DecisionMatrixEngine:
             fraud_score=min(20, final_fraud_score),
             confidence=evidence_confidence,
             reason_codes=reason_codes,
-            flags=flags if flags else ["Multi-video evidence and policy verified clean"],
+            flags=flags if flags else ["All required evidence checks passed at high confidence."],
             policy_res=policy_res,
             taxonomy_res=taxonomy_res,
             product_id_res=prod_identity_res,
@@ -850,7 +1141,7 @@ class DecisionMatrixEngine:
             "vision_analysis": {
                 "confidence": confidence,
                 "flags": flags,
-                "video_verified": True,
+                "evidence_processed": True,
                 "product_match": product_id_res.get("match", True),
                 "sightengine": {
                     "success": ai_risk_res.get("evaluated", False),

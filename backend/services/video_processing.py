@@ -9,13 +9,14 @@ Features:
    - Brightness & exposure anomaly detection
    - Perceptual hashing (pHash) for near-duplicate frame elimination
 5. Intelligent representative frame selection:
-   - 2-3 frames for Product Identity Verification
-   - 3-5 frames for AI-generated synthetic content detection
+   - 2-3 quality-filtered frames for Product Identity Verification
+   - Up to 3 unique extracted frames for VLM defect verification
 6. Temporal consistency analysis across consecutive video frames.
 7. Multi-video evidence aggregation per claim.
 """
 
 import os
+import random
 import re
 import io
 import sys
@@ -476,7 +477,8 @@ class VideoProcessingService:
         - Removes near-duplicate frames using perceptual hashing.
         - Filters severely degraded/blurry frames without emptying the set.
         - Selects 2-3 frames for Product Identity Verification.
-        - Selects 3-5 frames for AI Generated Content Analysis.
+        - Selects up to 3 unique frames for VLM assessment, even if quality filters
+          mark them as degraded; the VLM can then return UNKNOWN for poor evidence.
         Returns:
             (filtered_frames, identity_frames, ai_frames, filter_flags)
         """
@@ -540,9 +542,11 @@ class VideoProcessingService:
         for f in selected_identity:
             f.selected_for_identity = True
 
-        # 4. Intelligent selection for AI Generation Analysis (up to 5 frames)
-        ai_count = min(5, len(active_pool))
-        selected_ai = active_pool[:ai_count]
+        # 4. Keep a separate LLM sample from all unique extracted frames.
+        # Quality filtering is used for identity/forensics, but must not silently
+        # shrink the requested three-frame verification sample to one frame.
+        ai_count = min(3, len(unique_frames))
+        selected_ai = list(unique_frames) if len(unique_frames) <= 3 else random.sample(unique_frames, ai_count)
         for f in selected_ai:
             f.selected_for_ai = True
 

@@ -254,12 +254,12 @@ PRODUCTS_CATALOG = [
     },
     {
         "sku": "HOME-BORO-BOTTLE",
-        "name": "Borosil Trek High Borosilicate Glass Bottle 700ml",
+        "name": "Borosil Crysto Wide Mouth Clear Glass Bottle 750ml",
         "brand": "Borosil",
         "category": "Home",
-        "description": "100% pure borosilicate glass bottle with protective silicone sleeve and leakproof stainless steel lid.",
+        "description": "Borosil Crysto wide-mouth clear borosilicate glass bottle with stainless steel lid, 750ml capacity.",
         "price_inr": 695.00,
-        "attributes": {"material": "Borosilicate Glass", "capacity": "700ml"}
+        "attributes": {"material": "Borosilicate Glass", "capacity": "750ml", "lid": "Stainless Steel"}
     }
 ]
 

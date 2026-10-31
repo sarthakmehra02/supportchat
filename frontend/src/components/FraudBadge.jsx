@@ -65,8 +65,8 @@ export const FraudBadge = ({ score = 0, vision = {}, exif = {}, flags = [], vide
                         <div><dt>Average sharpness</dt><dd>{average('blur_score')}</dd></div>
                         <div><dt>Average brightness</dt><dd>{average('brightness')}</dd></div>
                         <div><dt>Evidence confidence</dt><dd>{videoEvidence?.evidence_confidence || vision.confidence || 'Unknown'}</dd></div>
-                        <div><dt>Defect verification</dt><dd>{risk.vlm_defect_verified || 'Not recorded'}</dd></div>
-                        <div><dt>Manipulation check</dt><dd>{risk.vlm_manipulation || 'UNKNOWN'}</dd></div>
+                        <div><dt>AI defect assessment</dt><dd>MODEL: {risk.vlm_defect_verified || 'UNKNOWN'}</dd></div>
+                        <div><dt>NVIDIA VLM assessment</dt><dd>{risk.vlm_manipulation === 'YES' ? 'Manipulation detected' : risk.vlm_manipulation === 'NO' ? 'No manipulation detected' : 'Inconclusive'}</dd></div>
                     </dl>
                     {metadataSources.map((metadata, index) => (
                         <div key={metadata.video_id || index} className="border-t border-slate-border pt-2 space-y-1">

@@ -160,9 +160,19 @@ class DatabaseManager:
         self._save_local_claims()
 
     def clear_all_claims(self):
-        """Clear claim records without recreating seed claims or changing orders."""
+        """Clear claim records and related evidence rows without changing orders."""
         if self.client:
-            self.client.table("claims").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+            sentinel = "00000000-0000-0000-0000-000000000000"
+            # Delete children explicitly: older schemas/data may contain orphaned
+            # evidence rows, and relying only on FK cascade leaves those behind.
+            for table in (
+                "claim_video_frames",
+                "claim_images",
+                "claim_videos",
+                "claim_video_verifications",
+                "claims",
+            ):
+                self.client.table(table).delete().neq("id", sentinel).execute()
         self._memory_claims.clear()
         self._memory_videos.clear()
         self._memory_video_frames.clear()
@@ -485,6 +495,8 @@ class DatabaseManager:
                 if "status" in updates:
                     st = updates["status"]
                     db_updates["status"] = "in_review" if st == "flagged" else st
+                if "fraud_score" in updates:
+                    db_updates["fraud_score"] = int(updates["fraud_score"] or 0)
                 if "agent_notes" in updates:
                     db_updates["resolution_note"] = updates["agent_notes"]
                 if any(key in updates for key in ('image_url', 'exif_data', 'vision_analysis', 'video_evidence', 'policy_check', 'messages')):
@@ -774,6 +786,13 @@ class DatabaseManager:
                 rows = []
                 for f in frames:
                     cid = f.get("claim_id")
+                    analyses = []
+                    if f.get("selected_for_identity"):
+                        analyses.append("identity")
+                    if f.get("selected_for_llm"):
+                        analyses.append("llm")
+                    if f.get("selected_for_ai"):
+                        analyses.append("sightengine")
                     rows.append({
                         "id": f.get("frame_id") or f.get("id") or f"frm_{uuid.uuid4().hex[:10]}",
                         "video_id": video_id,
@@ -787,7 +806,7 @@ class DatabaseManager:
                         "phash": f.get("phash"),
                         "selected_for_identity": bool(f.get("selected_for_identity", False)),
                         "selected_for_ai": bool(f.get("selected_for_ai", False)),
-                        "analysis_type": f.get("analysis_type", "both")
+                        "analysis_type": "+".join(analyses) or f.get("analysis_type", "both")
                     })
                 self.client.table("claim_video_frames").upsert(rows).execute()
             except Exception as e:
@@ -804,7 +823,7 @@ class DatabaseManager:
                     "product_identity_assessment": verification_data.get("product_identity", {}),
                     "ai_detection_assessment": verification_data.get("ai_content_risk", {}),
                     "video_consistency_assessment": verification_data.get("video_consistency", {}),
-                    "overall_fraud_score": int(verification_data.get("overall_fraud_score", 0)),
+                    "overall_fraud_score": int(verification_data.get("overall_fraud_score", verification_data.get("fraud_score", 0)) or 0),
                     "evidence_confidence": verification_data.get("evidence_confidence", "medium"),
                     "decision": verification_data.get("decision", "IN_REVIEW"),
                     "summary": verification_data.get("summary", ""),

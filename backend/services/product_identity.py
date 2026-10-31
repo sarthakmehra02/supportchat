@@ -15,6 +15,8 @@ from typing import Dict, Any, Optional, List
 from PIL import Image
 import imagehash
 from scripts.seed import PRODUCTS_CATALOG
+from backend.db.supabase_client import db_manager
+from backend.services.catalog_images import catalog_image_bytes
 
 SEED_IMG_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "seed", "product_images"))
 
@@ -24,25 +26,48 @@ class ProductIdentityService:
         self._load_reference_hashes()
 
     def _load_reference_hashes(self):
-        """Index pHashes of catalog reference images for fast identity cross-matching."""
-        if not os.path.isdir(SEED_IMG_DIR):
-            return
+        """Load pHashes recorded with the Supabase catalog image rows."""
+        loaded_skus = set()
+        if db_manager.client:
+            try:
+                skus = [product["sku"] for product in PRODUCTS_CATALOG]
+                products = db_manager.client.table("products").select("id,sku").in_("sku", skus).execute().data or []
+                product_skus = {product["id"]: product["sku"] for product in products}
+                rows = (
+                    db_manager.client.table("product_images")
+                    .select("product_id,phash,view")
+                    .in_("product_id", list(product_skus))
+                    .eq("view", "front")
+                    .execute()
+                    .data
+                    or []
+                )
+                for row in rows:
+                    sku = product_skus.get(row.get("product_id"))
+                    if sku and row.get("phash"):
+                        self._reference_hashes[sku] = [imagehash.hex_to_hash(row["phash"])]
+                        loaded_skus.add(sku)
+            except Exception as error:
+                print(f"[ProductIdentity] Supabase catalog hash lookup failed: {error}")
 
+        # Offline compatibility: use the local reviewed photo only when a DB
+        # reference row or its saved perceptual hash is unavailable.
         for p in PRODUCTS_CATALOG:
             sku = p["sku"]
-            sku_dir = os.path.join(SEED_IMG_DIR, sku)
-            if os.path.isdir(sku_dir):
-                hashes = []
-                for fname in os.listdir(sku_dir):
-                    if fname.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-                        fpath = os.path.join(sku_dir, fname)
-                        try:
-                            with Image.open(fpath) as img:
-                                hashes.append(imagehash.phash(img))
-                        except Exception:
-                            pass
-                if hashes:
-                    self._reference_hashes[sku] = hashes
+            if sku in loaded_skus:
+                continue
+            image_bytes = catalog_image_bytes(sku)
+            if image_bytes:
+                try:
+                    with Image.open(io.BytesIO(image_bytes)) as img:
+                        self._reference_hashes[sku] = [imagehash.phash(img)]
+                except Exception:
+                    pass
+
+    @staticmethod
+    def get_reference_image_bytes(expected_sku: Optional[str]) -> Optional[bytes]:
+        """Return the catalog's primary product photo for paired VLM comparison."""
+        return catalog_image_bytes(expected_sku) if expected_sku else None
 
     def verify_product_identity(
         self,

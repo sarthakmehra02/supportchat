@@ -16,6 +16,21 @@ from backend.services.policy_service import policy_engine
 from backend.services.fraud_detection import fraud_pipeline
 from backend.db.supabase_client import db_manager
 
+CLOSED_CLAIM_STATUSES = frozenset({
+    "approved", "auto_approved", "agent_approved",
+    "rejected", "auto_rejected", "agent_rejected",
+    "partially_refunded",
+})
+
+
+def closed_claim_status(state: Dict[str, Any]) -> Optional[str]:
+    """Use the saved claim decision to determine whether its chat is closed."""
+    claim_id = state.get("claim_id")
+    claim = db_manager.get_claim(claim_id) if claim_id else None
+    status = str((claim or {}).get("status") or state.get("status") or "").lower()
+    return status if status in CLOSED_CLAIM_STATUSES else None
+
+
 class ChatFSM:
     """Finite State Machine orchestrating customer claim chat sessions."""
 
@@ -178,6 +193,12 @@ class ChatFSM:
                 "session_id": session_id,
                 "current_state": "GREETING",
                 "bot_message": "Session expired or not found. Please start a new session."
+            }
+
+        if closed_claim_status(state):
+            return {
+                "error": "This claim is closed. Start a new inquiry to contact support.",
+                "status_code": 409,
             }
 
         user_text = (text or "").strip()
@@ -466,19 +487,25 @@ class ChatFSM:
         state["image_url"] = final_url
         state["current_state"] = "VERIFYING"
 
+        order_info = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+        cat = order_info.get("product_category", "") if order_info else ""
+        sku = order_info.get("sku") if order_info else None
+        amt = float(order_info.get("amount", 14999.0)) if order_info and order_info.get("amount") else float(state.get("order_amount", 14999.0))
+
         # 1. Evaluate Multi-layer Fraud Pipeline
         fraud_results = fraud_pipeline.evaluate(
             image_url=final_url,
             image_bytes=image_bytes,
             expected_product=state.get("product_name", "Purchased Item"),
-            defect_description=state.get("defect_description", "")
+            defect_description=state.get("defect_description", ""),
+            customer_id=state.get("customer_id", "cust_100"),
+            order_id=state.get("order_id", "ORD-12345"),
+            expected_sku=sku,
+            expected_category=cat,
+            claimed_amount=amt
         )
 
         # 2. Evaluate Policy Engine
-        order_info = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
-        cat = order_info.get("product_category", "") if order_info else ""
-        amt = float(order_info.get("amount", 14999.0)) if order_info and order_info.get("amount") else float(state.get("order_amount", 14999.0))
-
         policy_results = policy_engine.evaluate_claim(
             customer_id=state.get("customer_id", "cust_100"),
             defect_description=state.get("defect_description", "defective item"),
@@ -489,50 +516,29 @@ class ChatFSM:
 
         # Combine results
         fraud_status = fraud_results["status"]
-        if not policy_results["all_passed"] and fraud_status == "auto_approved":
-            fraud_status = "flagged"
 
         has_unverified = any("Defect Unverified" in str(f) for f in fraud_results.get("fraud_flags", []))
         has_mismatch = any("Product Mismatch" in str(f) or "instead of" in str(f) for f in fraud_results.get("fraud_flags", []))
 
         # ── Low-value Instant Refund with Claim History Check ─────────────────
-        policies = db_manager.get_policies()
-        low_val_threshold = float(policies.get("low_value_auto_refund_threshold", 400.0))
-        max_claims_allowed = int(policies.get("max_allowed_claims_for_auto_refund", 2))
-
-        cust_id = state.get("customer_id", "cust_100")
-        prior_claims_count = db_manager.get_customer_approved_claims_count(cust_id)
-        claim_history_good = (prior_claims_count <= max_claims_allowed)
-        is_low_value = (amt <= low_val_threshold)
-        low_val_auto_approved = False
-
-        if is_low_value:
-            if claim_history_good and fraud_status != "auto_rejected":
-                # Orders under threshold auto-approved if claim history is good
-                fraud_status = "auto_approved"
-                has_unverified = False
-                has_mismatch = False
-                low_val_auto_approved = True
-            elif not claim_history_good and fraud_status == "auto_approved":
-                # Low value, but exceeded prior claim threshold -> route to specialist
-                fraud_status = "flagged"
         # ────────────────────────────────────────────────────────────────────────
 
         bot_message = ""
         resolution_text = ""
         next_state = "RESOLUTION"
-
         if fraud_status == "auto_approved":
-            if low_val_auto_approved or (is_low_value and claim_history_good):
-                resolution_text = f"Instant refund approved: order amount ₹{amt:,.2f} is within ₹{low_val_threshold:,.0f} low-value threshold and customer claim history is good ({prior_claims_count} prior claims, limit {max_claims_allowed})."
-                bot_message = f"✅ **Instant Refund Approved!** Because your order value is ₹{amt:,.2f} (under the ₹{low_val_threshold:,.0f} threshold) and your account has a clean claim history, your refund of ₹{amt:,.2f} has been automatically processed without waiting for manual inspection."
-            else:
-                resolution_text = "Claim auto-approved based on low fraud score and verified defect."
-                bot_message = f"Great news! Your claim has been verified and approved. You will receive a refund of ₹{amt:,.2f} within 3-5 business days."
-
+            resolution_text = "Claim auto-approved after all required evidence and policy checks passed. No payment has been issued."
+            bot_message = "Your claim passed the automatic approval checks. Refund processing is not connected yet, so no payment has been issued."
             next_state = "RESOLUTION"
         elif fraud_status == "auto_rejected":
-            if has_mismatch:
+            image_reason_codes = fraud_results.get("reason_codes", [])
+            if "OUTSIDE_REFUND_WINDOW" in image_reason_codes:
+                resolution_text = "Claim declined because the return window has ended. No payment has been issued."
+                bot_message = "Your claim could not be approved because the order is outside the return window."
+            elif "CLEAR_EVIDENCE_DEFECT_NOT_PRESENT" in image_reason_codes:
+                resolution_text = "Claim declined because clear evidence did not show the reported defect. No payment has been issued."
+                bot_message = "The submitted evidence did not show the reported defect, so the claim was not approved. No payment has been issued."
+            elif has_mismatch:
                 resolution_text = "Claim auto-rejected: Uploaded photo does not match purchased product."
                 bot_message = "Your claim was declined because the uploaded image does not match the product in your order."
             else:
@@ -543,10 +549,7 @@ class ChatFSM:
             fraud_status = "flagged"
             next_state = "ESCALATED"
             state["mode"] = "human"
-            if is_low_value and not claim_history_good:
-                resolution_text = f"Claim held for review: Order amount (₹{amt:,.2f}) is low-value, but customer has {prior_claims_count} prior claims (exceeds threshold of {max_claims_allowed})."
-                bot_message = f"Your claim for ₹{amt:,.2f} has been transferred to a Support Specialist for review because your account has {prior_claims_count} prior claim submissions."
-            elif has_unverified:
+            if has_unverified:
                 bot_message = "Visual inspection could not confirm visible physical defect in the photo. Your case has been transferred to a Support Specialist for manual verification."
             elif has_mismatch:
                 bot_message = "The uploaded photo appears to differ from the catalog item. Your case has been transferred to a specialist for human review."
@@ -659,34 +662,13 @@ class ChatFSM:
         fraud_status = eval_res["status"]
         policy_results = eval_res.get("policy_check", {})
 
-        # Low value instant refund check
-        policies = db_manager.get_policies()
-        low_val_threshold = float(policies.get("low_value_auto_refund_threshold", 400.0))
-        max_claims_allowed = int(policies.get("max_allowed_claims_for_auto_refund", 2))
-        cust_id = state.get("customer_id", "cust_100")
-        prior_claims_count = db_manager.get_customer_approved_claims_count(cust_id)
-        claim_history_good = (prior_claims_count <= max_claims_allowed)
-        is_low_value = (amt <= low_val_threshold)
-        low_val_auto_approved = False
-
-        if is_low_value:
-            if claim_history_good and fraud_status != "auto_rejected":
-                fraud_status = "auto_approved"
-                low_val_auto_approved = True
-            elif not claim_history_good and fraud_status == "auto_approved":
-                fraud_status = "flagged"
-
         bot_message = ""
         resolution_text = ""
         next_state = "RESOLUTION"
 
         if fraud_status == "auto_approved":
-            if low_val_auto_approved or (is_low_value and claim_history_good):
-                resolution_text = f"Instant refund approved: order amount ₹{amt:,.2f} is within ₹{low_val_threshold:,.0f} low-value threshold and customer claim history is clean ({prior_claims_count} prior claims)."
-                bot_message = f"✅ **Instant Refund Approved!** Your video evidence and clean claim history qualify for immediate reimbursement of ₹{amt:,.2f}."
-            else:
-                resolution_text = "Claim auto-approved: Multi-video evidence passed all physical defect and authenticity checks."
-                bot_message = f"Great news! Your video evidence has been verified and your claim is approved. You will receive a refund of ₹{amt:,.2f} within 3-5 business days."
+            resolution_text = "Claim auto-approved after all required evidence and policy checks passed. No payment has been issued."
+            bot_message = "Your claim passed the automatic approval checks. Refund processing is not connected yet, so no payment has been issued."
             next_state = "RESOLUTION"
         elif fraud_status == "auto_rejected":
             reason_codes = eval_res.get("reason_codes", [])
@@ -701,6 +683,9 @@ class ChatFSM:
             elif "CATALOG_IDENTITY_MISMATCH" in reason_codes:
                 resolution_text = "Claim auto-rejected: Product shown in video does not match the purchased item across multiple angles."
                 bot_message = "Your claim was declined because the item shown across the uploaded video angles does not match the product in your order."
+            elif "CLEAR_EVIDENCE_DEFECT_NOT_PRESENT" in reason_codes:
+                resolution_text = "Claim declined because clear video evidence did not show the reported defect. No payment has been issued."
+                bot_message = "The video evidence did not show the reported defect, so the claim was not approved. No payment has been issued."
             elif "HIGH_CONFIDENCE_AI_GENERATED" in reason_codes:
                 resolution_text = "Claim auto-rejected: Video evidence exhibits high indicators of synthetic generation or manipulation."
                 bot_message = "Your claim was declined because the submitted video evidence contains high indicators of digital alteration or synthetic generation."

@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from backend.auth.deps import get_current_user
 from backend.db.supabase_client import db_manager
 from scripts.seed import PRODUCTS_CATALOG
+from backend.services.catalog_images import catalog_image_url
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 
@@ -38,7 +39,7 @@ def get_demo_orders(user_email: str) -> List[Dict[str, Any]]:
                 "category": p["category"],
                 "quantity": 1,
                 "unit_price_inr": p["price_inr"],
-                "image_url": f"/seed/product_images/{p['sku']}/front_1.jpg",
+                "image_url": catalog_image_url(p['sku']),
                 "has_open_claim": False,
                 "claim_id": None
             }]
@@ -64,7 +65,7 @@ def get_demo_orders(user_email: str) -> List[Dict[str, Any]]:
                 "category": p["category"],
                 "quantity": 1,
                 "unit_price_inr": p["price_inr"],
-                "image_url": f"/seed/product_images/{p['sku']}/front_3.jpg",
+                "image_url": catalog_image_url(p['sku']),
                 "has_open_claim": False,
                 "claim_id": None
             }]
@@ -90,7 +91,7 @@ def get_demo_orders(user_email: str) -> List[Dict[str, Any]]:
                 "category": p["category"],
                 "quantity": 1,
                 "unit_price_inr": p["price_inr"],
-                "image_url": f"/seed/product_images/{p['sku']}/front_1.jpg",
+                "image_url": catalog_image_url(p['sku']),
                 "has_open_claim": False,
                 "claim_id": None
             }]
@@ -129,7 +130,7 @@ def get_demo_orders(user_email: str) -> List[Dict[str, Any]]:
                 "category": p.get("category", "General"),
                 "quantity": qty,
                 "unit_price_inr": unit_price,
-                "image_url": f"/seed/product_images/{sku}/front_1.jpg",
+                "image_url": catalog_image_url(sku),
                 "has_open_claim": False,
                 "claim_id": None
             }]
@@ -148,8 +149,8 @@ def annotate_claim_eligibility(order: Dict[str, Any], window_days: int = 30) -> 
         item["product_name"] = item.get("product_name") or product.get("name") or "Purchased item"
         item["sku"] = item.get("sku") or product.get("sku")
         item["category"] = item.get("category") or product.get("category")
-        if not item.get("image_url") and item.get("sku"):
-            item["image_url"] = f"/seed/product_images/{item['sku']}/front_1.jpg"
+        if item.get("sku"):
+            item["image_url"] = catalog_image_url(item['sku'])
         items.append(item)
     order["items"] = items
     now = datetime.datetime.now(datetime.timezone.utc)

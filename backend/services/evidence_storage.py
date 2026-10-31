@@ -47,7 +47,7 @@ class EvidenceStorage:
         self.put('playback', Path(filename).stem + '.mp4', preview.read_bytes(), 'video/mp4')
         return url, metadata
 
-    def playback_url(self, filename):
+    def ensure_playback(self, filename):
         preview_name = Path(filename).stem + '.mp4'
         # Migrated originals may not have a preview yet. Generate one in a
         # temporary directory, upload it, and remove temporary files on exit.
@@ -60,7 +60,16 @@ class EvidenceStorage:
                     original = Path(directory) / Path(filename).name
                     original.write_bytes(data)
                     self.put('playback', preview_name, browser_preview(original).read_bytes(), 'video/mp4')
+        return preview_name
+
+    def playback_url(self, filename):
+        preview_name = self.ensure_playback(filename)
         return self.signed_url('playback', preview_name)
+
+    def playback_bytes(self, filename):
+        """Return a browser-compatible preview through the app's media route."""
+        preview_name = self.ensure_playback(filename)
+        return self.download('playback', preview_name)
 
 
 evidence_storage = EvidenceStorage()

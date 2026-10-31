@@ -4,6 +4,7 @@ import { waitForVideoTask } from '../services/videoPolling';
 import { api } from '../services/api';
 import { ChatWindow } from '../components/ChatWindow';
 import { ChatInput } from '../components/ChatInput';
+import { isClaimClosed } from '../services/claimStatus';
 import { ImageUploader } from '../components/ImageUploader';
 import { StateProgressBar } from '../components/StateProgressBar';
 import { Header } from '../components/common/Header';
@@ -44,6 +45,7 @@ export const CustomerChat = () => {
     const [isProcessing, setIsProcessing] = useState(false);
     const [showImageUploadModal, setShowImageUploadModal] = useState(false);
     const [claimResolution, setClaimResolution] = useState(null);
+    const claimClosed = currentState === 'RESOLUTION' || isClaimClosed(claimResolution?.status);
     const [processingStatus, setProcessingStatus] = useState('');
     const [processingStep, setProcessingStep] = useState('');
     const [processingProgress, setProcessingProgress] = useState(0);
@@ -108,6 +110,8 @@ export const CustomerChat = () => {
                     });
                 }
                 if (history?.mode) setMode(history.mode);
+                if (history?.current_state) setCurrentState(history.current_state);
+                if (history?.claim_status) setClaimResolution(prev => ({ ...(prev || {}), status: history.claim_status }));
                 if (history?.claim_id && (!claimResolution || !claimResolution.claim_id)) {
                     setClaimResolution(prev => ({ ...(prev || {}), claim_id: history.claim_id }));
                 }
@@ -197,7 +201,7 @@ export const CustomerChat = () => {
 
     // Handle Text Message Submit
     const handleSendMessage = async (text) => {
-        if (!sessionId || isProcessing) return;
+        if (!sessionId || isProcessing || claimClosed) return;
 
         const userMsg = { sender: 'customer', text, timestamp: new Date().toISOString() };
         setMessages((prev) => [...prev, userMsg]);
@@ -218,6 +222,13 @@ export const CustomerChat = () => {
                 setShowImageUploadModal(true);
             }
         } catch (err) {
+            if (err.status === 409) {
+                setMessages(prev => prev.filter(message => message !== userMsg));
+                setCurrentState('RESOLUTION');
+                setMode('bot');
+                setShowImageUploadModal(false);
+                return;
+            }
             console.error('Send message error:', err);
             setMessages((prev) => [
                 ...prev,
@@ -233,8 +244,8 @@ export const CustomerChat = () => {
     };
 
     // Handle Video Upload & Background Verification
-    const handleVideoUpload = async (files) => {
-        if (!sessionId || !files || files.length === 0 || videoJobRef.current) return;
+    const handleVideoUpload = async (files, defectDescription = '') => {
+        if (!sessionId || claimClosed || !files || files.length === 0 || videoJobRef.current) return;
         const controller = new AbortController();
         videoJobRef.current = controller;
         setIsProcessing(true);
@@ -255,7 +266,7 @@ export const CustomerChat = () => {
         ]);
 
         try {
-            const uploadRes = await api.uploadVideos(sessionId, files);
+            const uploadRes = await api.uploadVideos(sessionId, files, false, defectDescription);
             const taskId = uploadRes.task_id;
 
             const finalRes = await waitForVideoTask(signal => api.getVideoStatus(taskId, signal), {
@@ -287,8 +298,8 @@ export const CustomerChat = () => {
     };
 
     // Handle Image Upload & Verification
-    const handleImageUpload = async (file) => {
-        if (!sessionId) return;
+    const handleImageUpload = async (file, defectDescription = '') => {
+        if (!sessionId || claimClosed) return;
         setIsProcessing(true);
         setShowImageUploadModal(false);
 
@@ -304,7 +315,7 @@ export const CustomerChat = () => {
         ]);
 
         try {
-            const res = await api.uploadImage(sessionId, file);
+            const res = await api.uploadImage(sessionId, file, defectDescription);
             setCurrentState('RESOLUTION');
             setClaimResolution(res);
             setMessages((prev) => [
@@ -407,7 +418,7 @@ export const CustomerChat = () => {
                     )}
 
                     {/* Evidence Upload Panel */}
-                    {(currentState === 'REQUEST_PHOTO' || showImageUploadModal || isProcessing) && (
+                    {!claimClosed && (currentState === 'REQUEST_PHOTO' || showImageUploadModal || isProcessing) && (
                         <div className="px-5 py-4 bg-paper border-t border-slate-border animate-in fade-in">
                             <div className="flex items-center justify-between mb-2.5">
                                 <div className="flex items-center gap-2">
@@ -438,7 +449,11 @@ export const CustomerChat = () => {
                     )}
 
                     {/* Input Composer */}
-                    <ChatInput
+                    {claimClosed ? (
+                        <p className="px-5 py-4 text-sm text-slate border-t border-slate-border">
+                            This claim is closed. Start a new claim from My Orders if you need further help.
+                        </p>
+                    ) : <ChatInput
                         onSend={handleSendMessage}
                         disabled={isProcessing}
                         showUploadOption={currentState === 'REQUEST_PHOTO' || showImageUploadModal}
@@ -450,7 +465,7 @@ export const CustomerChat = () => {
                         }}
                         onUploadVideos={handleVideoUpload}
                         onUploadPhoto={handleImageUpload}
-                    />
+                    />}
                 </div>
             </main>
         </div>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
+import { isClaimClosed } from '../services/claimStatus';
 import { chooseQueueClaim, startPolling } from '../services/agentPolling';
 import { useAuth } from '../context/AuthContext';
 import { ClaimCard } from '../components/ClaimCard';
@@ -183,7 +184,7 @@ export const AgentPortal = () => {
 
     const handleSendAgentChat = async (e) => {
         e?.preventDefault();
-        if (isLockedByOther || !agentChatText.trim() || !claimContext?.session_id || isSendingMsg) return;
+        if (isClaimClosed(selectedClaim?.status) || isLockedByOther || !agentChatText.trim() || !claimContext?.session_id || isSendingMsg) return;
 
         const textToSend = agentChatText.trim();
         setIsSendingMsg(true);
@@ -215,7 +216,7 @@ export const AgentPortal = () => {
     };
 
     const handleResolve = async (action) => {
-        if (!selectedClaim || isResolving || isLockedByOther) return;
+        if (!selectedClaim || isClaimClosed(selectedClaim.status) || isResolving || isLockedByOther) return;
         try {
             setIsResolving(true);
             const res = await api.resolveClaim(selectedClaim.id, action, activeAgentId, agentNotes);
@@ -250,6 +251,14 @@ export const AgentPortal = () => {
     };
 
     const FILTER_TABS = ['flagged', 'all', 'approved', 'rejected'];
+    const claimClosed = isClaimClosed(selectedClaim?.status);
+
+    const hasVideoEvidence = Boolean(
+        claimContext?.claim?.videos?.length ||
+        selectedClaim?.videos?.length ||
+        claimContext?.claim?.video_evidence?.videos_summary?.length ||
+        selectedClaim?.video_evidence?.videos_summary?.length
+    );
 
     return (
         <div className="flex flex-col h-screen bg-paper text-ink overflow-hidden">
@@ -448,7 +457,7 @@ export const AgentPortal = () => {
 
                                 {/* Evidence & Fraud Analysis */}
                                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                                    {/* Defect Statement & Photo */}
+                                    {/* Defect statement and evidence preview */}
                                     <div className="ledger-card p-5 space-y-4">
                                         <div className="flex items-center gap-2">
                                             <FileText className="w-4 h-4 text-slate" />
@@ -466,9 +475,14 @@ export const AgentPortal = () => {
                                             <div className="rounded-md overflow-hidden border border-slate-border bg-paper">
                                                 <img
                                                     src={selectedClaim.image_url}
-                                                    alt="Uploaded Defect Proof"
+                                                    alt={hasVideoEvidence ? 'First extracted frame from the customer video' : 'Customer-uploaded evidence photo'}
                                                     className="max-h-56 w-full object-cover"
                                                 />
+                                                <p className="px-3 py-2 text-[11px] text-slate">
+                                                    {hasVideoEvidence
+                                                        ? 'Video preview: first extracted frame. This is not a separately uploaded photo.'
+                                                        : 'Customer-uploaded evidence photo.'}
+                                                </p>
                                             </div>
                                         ) : (
                                             <div className="py-6 text-center text-slate text-xs bg-paper rounded-md border border-slate-border border-dashed">
@@ -585,13 +599,13 @@ export const AgentPortal = () => {
                                                     type="text"
                                                     value={agentChatText}
                                                     onChange={(e) => setAgentChatText(e.target.value)}
-                                                    disabled={isLockedByOther}
-                                                    placeholder={isLockedByOther ? "Case is locked by another specialist (Read-Only)..." : "Send live response directly to customer in chat widget..."}
+                                                    disabled={claimClosed || isLockedByOther}
+                                                    placeholder={claimClosed ? "This claim is closed." : isLockedByOther ? "Case is locked by another specialist (Read-Only)..." : "Send live response directly to customer in chat widget..."}
                                                     className="flex-1 bg-paper border border-slate-border rounded-md px-3 py-2 text-xs text-ink placeholder-slate/60 focus:outline-none focus:border-agent-blue disabled:opacity-50 disabled:cursor-not-allowed"
                                                 />
                                                 <button
                                                     type="submit"
-                                                    disabled={!agentChatText.trim() || isSendingMsg || isLockedByOther}
+                                                    disabled={claimClosed || !agentChatText.trim() || isSendingMsg || isLockedByOther}
                                                     className="inline-flex items-center gap-1.5 px-3 py-2 bg-agent-blue hover:bg-agent-blue/90 disabled:opacity-40 text-white rounded-md text-xs font-medium transition-colors shrink-0 disabled:cursor-not-allowed"
                                                 >
                                                     <Send className="w-3.5 h-3.5" />
@@ -620,7 +634,7 @@ export const AgentPortal = () => {
                                         <textarea
                                             value={agentNotes}
                                             onChange={(e) => setAgentNotes(e.target.value)}
-                                            disabled={isLockedByOther}
+                                            disabled={claimClosed || isLockedByOther}
                                             placeholder={isLockedByOther ? "Adjudication locked while another specialist is actively working on this case." : "Document verification findings, image audit outcome, or defect confirmation..."}
                                             rows={3}
                                             className="w-full bg-paper border border-slate-border rounded-md p-3 text-sm text-ink placeholder-slate/50 focus:outline-none focus:border-agent-blue resize-none disabled:opacity-50 disabled:cursor-not-allowed"
@@ -630,7 +644,7 @@ export const AgentPortal = () => {
                                     <div className="flex items-center gap-3 pt-1">
                                         <button
                                             onClick={() => handleResolve('approve')}
-                                            disabled={isResolving || isLockedByOther}
+                                            disabled={claimClosed || isResolving || isLockedByOther}
                                             title={isLockedByOther ? "Case locked by another agent" : ""}
                                             className="flex-1 py-2 px-4 rounded-md bg-verify-teal hover:bg-verify-teal-hover text-white text-xs font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
@@ -640,7 +654,7 @@ export const AgentPortal = () => {
 
                                         <button
                                             onClick={() => handleResolve('reject')}
-                                            disabled={isResolving || isLockedByOther}
+                                            disabled={claimClosed || isResolving || isLockedByOther}
                                             title={isLockedByOther ? "Case locked by another agent" : ""}
                                             className="flex-1 py-2 px-4 rounded-md bg-status-rejected hover:bg-[#722F2F] text-white text-xs font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                         >

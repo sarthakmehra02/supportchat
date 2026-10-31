@@ -27,10 +27,12 @@ class VisionService:
     NIM_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
     SYSTEM_PROMPT = (
-        "You are an expert forensic image verification specialist for insurance and e-commerce returns.\n"
-        "Inspect evidence photos thoroughly for genuine physical defects, structural damage, broken components, or tampering.\n"
-        "Examine critical structural details including hinges, bands, joints, buttons, ports, cables, seams, and surfaces.\n"
-        "If a customer reports a product is 'broken' or 'damaged' and the image depicts any snapped plastic, detached hinge, fracture, crack, or physical separation, confirm defect_verified as YES.\n"
+        "You are a cautious visual evidence analyst. Report only details directly visible in the images.\n"
+        "A customer's description is a claim to assess, not evidence that the claim is true.\n"
+        "Do not infer damage from an unusual angle, normal folding/swiveling joints, shadows, occlusion, or perspective.\n"
+        "For a physical defect, answer YES only when clear visible damage (such as a crack, torn material, or a visibly severed connection) is directly supported by the evidence.\n"
+        "If the relevant part is obscured or the angle does not establish whether it is damaged, answer UNKNOWN.\n"
+        "Never describe a part as detached unless the visible images clearly show the connection is physically broken.\n"
         "You must output ONLY valid JSON adhering strictly to the schema provided."
     )
 
@@ -63,7 +65,9 @@ class VisionService:
         image_path_or_bytes: Any,
         expected_product: str = "Purchased Product",
         defect_description: str = "Broken or defective",
-        claim_id: Optional[str] = None
+        claim_id: Optional[str] = None,
+        reference_image_bytes: Optional[bytes] = None,
+        expected_sku: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Executes Layer 2 closed-set VLM verification with fail-closed UNKNOWN fallback
@@ -76,7 +80,7 @@ class VisionService:
         api_key = api_key.strip("'\"")
 
         model = settings.VISION_MODEL or "meta/llama-3.2-11b-vision-instruct"
-        prompt_version = "v3_structural_defect_audit"
+        prompt_version = "v4_paired_catalog_cautious_defect_audit"
 
         # Prepare image URL
         image_data_url = None
@@ -99,15 +103,17 @@ class VisionService:
             return fallback
 
         user_content = (
-            f"AUDIT SPECIFICATION:\n"
-            f"- Expected Product: '{expected_product}'\n"
-            f"- Customer Claimed Defect: '{defect_description}'\n\n"
-            "INSPECTION GUIDELINES:\n"
-            "1. Call A (Product Identity): Does this photograph depict the expected product (or matching category)? If yes, set 'YES'.\n"
-            "2. Call B (Defect Physicality): Thoroughly examine all structural points, hinge pivots, headband/arms, earcups, seams, screens, and joints. "
-            "If any component is snapped, fractured, detached, disconnected, bent, broken off, cracked, torn, or shows clear mechanical failure matching the claim (such as 'broken', 'damaged', 'defective'), set 'YES'. "
-            "Only set 'NO' if the item is pristine and demonstrably completely intact with zero damage.\n"
-            "3. Call C (Digital Manipulation): Are there visual signs of AI synthetic generation, digital cloning, or Photoshop tampering?\n\n"
+            f"PURCHASE RECORD: Product '{expected_product}', SKU '{expected_sku or 'unknown'}'.\n"
+            f"CUSTOMER'S UNVERIFIED DEFECT DESCRIPTION: '{defect_description}'.\n\n"
+            "The first image is the customer's evidence. "
+            + ("The second image is the catalog reference photo for the purchased SKU." if reference_image_bytes else "No catalog reference photo is available.")
+            + "\nINSPECTION GUIDELINES:\n"
+            "1. Product identity: compare the evidence item to the catalog reference photo. Judge the specific product/model, not merely the category. "
+            "If the reference is absent, the view is insufficient, or you cannot distinguish the exact model, answer UNKNOWN.\n"
+            "2. Physical condition: assess only damage directly visible in the customer's evidence image; the catalog photo is for identity only. "
+            "Do not use the customer's words as evidence. A normal pivot, swivel, folded position, or partially hidden joint is not proof of damage. "
+            "Use YES only for clearly visible physical damage; use NO if the reported part is clearly visible and intact; otherwise use UNKNOWN.\n"
+            "3. Digital manipulation: report visible signs of synthetic generation or editing; uncertainty is UNKNOWN.\n\n"
             "Respond ONLY with a single JSON object in this format:\n"
             "{\n"
             '  "product_match": "YES" | "NO" | "UNKNOWN",\n'
@@ -127,6 +133,8 @@ class VisionService:
                     "role": "user",
                     "content": [
                         {"type": "image_url", "image_url": {"url": image_data_url}},
+                        *([{"type": "image_url", "image_url": {"url": cls._encode_image_bytes(reference_image_bytes)}}]
+                          if reference_image_bytes else []),
                         {"type": "text", "text": user_content}
                     ]
                 }
@@ -192,6 +200,13 @@ class VisionService:
                 "detected_product": None
             }
 
+        if not reference_image_bytes:
+            parsed_dict["product_match"] = "UNKNOWN"
+            parsed_dict["reasoning"] = (
+                "No catalog reference image was available for exact product comparison. "
+                + str(parsed_dict.get("reasoning") or "")
+            ).strip()
+
         latency_ms = int((time.time() - start_time) * 1000)
 
         # Log AI Call to DB
@@ -200,7 +215,7 @@ class VisionService:
             layer="layer2_vlm_forensics",
             model=model,
             prompt_version=prompt_version,
-            request_summary=f"Audit: {expected_product} | {defect_description}",
+            request_summary=f"Paired catalog audit: {expected_product} ({expected_sku or 'SKU unavailable'}) | {defect_description}",
             raw_output=raw_output,
             parsed=parsed_dict,
             parse_ok=parse_ok,
@@ -214,14 +229,14 @@ class VisionService:
 
         flags = []
         if parsed_dict["product_match"] == "NO":
-            flags.append(f"Product Identity Mismatch: Uploaded photo does not depict {expected_product}")
+            flags.append(f"Model assessment: customer evidence does not appear to match catalog SKU {expected_sku or expected_product}")
         elif parsed_dict["product_match"] == "UNKNOWN":
-            flags.append("Product Identity Indeterminate (UNKNOWN) -> Queued for specialist inspection")
+            flags.append("Catalog product comparison is inconclusive; specialist review required")
 
         if parsed_dict["defect_verified"] == "NO":
             flags.append("Defect Unverified: Claimed defect not discernible in evidence photo")
         elif parsed_dict["defect_verified"] == "UNKNOWN":
-            flags.append("Defect Severity Indeterminate (UNKNOWN) -> Specialist verification required")
+            flags.append("AI could not determine whether the reported defect is visible; specialist review required")
 
         if parsed_dict["manipulation_detected"] == "YES":
             flags.append("Digital Manipulation / AI generation artifacts detected by VLM")
@@ -233,6 +248,8 @@ class VisionService:
             "confidence": parsed_dict.get("confidence", "medium"),
             "reasoning": parsed_dict.get("reasoning", ""),
             "detected_product": parsed_dict.get("detected_product"),
+            "reference_image_provided": reference_image_bytes is not None,
+            "reference_sku": expected_sku,
             "raw_decision": parsed_dict,
             "flags": flags,
             "lighting_score": 75 if is_manipulated else 10,
