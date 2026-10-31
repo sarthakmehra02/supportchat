@@ -131,10 +131,16 @@ class VisionService:
                     ]
                 }
             ],
-            "max_tokens": 300,
+            "max_tokens": 2048,
             "temperature": 0.05,
             "stream": False
         }
+
+        # Nemotron Omni otherwise spends the response budget on reasoning and
+        # can return content=null with finish_reason=length. Request the audit
+        # JSON directly; this still makes one VLM call per sampled frame.
+        if 'nemotron' in model.lower():
+            payload['chat_template_kwargs'] = {'enable_thinking': False}
 
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -147,11 +153,20 @@ class VisionService:
         parsed_dict = None
 
         try:
-            with httpx.Client(timeout=8.0) as client:
+            # Vision requests can legitimately take longer when the model is
+            # reasoning over an image; short timeouts incorrectly fail closed.
+            with httpx.Client(timeout=httpx.Timeout(settings.VISION_REQUEST_TIMEOUT_SECONDS, connect=15.0)) as client:
                 res = client.post(cls.NIM_API_URL, json=payload, headers=headers)
                 res.raise_for_status()
                 data = res.json()
-                raw_output = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+                message = data.get("choices", [{}])[0].get("message", {})
+                content = message.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError(
+                        "VLM returned no textual content "
+                        f"(finish_reason={data.get('choices', [{}])[0].get('finish_reason')})"
+                    )
+                raw_output = content.strip()
 
             # Parse with Pydantic
             clean_json = raw_output

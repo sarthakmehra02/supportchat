@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from backend.config import settings
 from backend.db.supabase_client import db_manager
+from supabase_auth.errors import AuthApiError
 
 security = HTTPBearer(auto_error=False)
 
@@ -24,6 +25,8 @@ async def get_current_user(
 
     # Support dev/test session tokens
     if any(token.startswith(pfx) for pfx in ["dev_token_", "agent_token_", "mock_jwt_"]):
+        if not settings.ALLOW_DEV_AUTH:
+            raise HTTPException(status_code=401, detail='Development authentication is disabled')
         role = "admin" if "admin" in token.lower() else ("agent" if "agent" in token.lower() else "customer")
         return {
             "id": f"dev_{role}_id",
@@ -52,33 +55,15 @@ async def get_current_user(
             user_metadata = auth_response.user.user_metadata or {}
         except HTTPException:
             raise
-        except Exception as e:
-            # Fallback to PyJWT decode if network auth endpoint fails
-            import jwt
-            try:
-                # Decode unverified to inspect claims if secret not locally configured
-                unverified = jwt.decode(token, options={"verify_signature": False})
-                user_id = unverified.get("sub")
-                email = unverified.get("email")
-                user_metadata = unverified.get("user_metadata", {})
-            except Exception:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail=f"Token verification failed: {e}"
-                )
+        except AuthApiError as exc:
+            if exc.status in (400, 401, 403, 422):
+                raise HTTPException(status_code=401, detail='Invalid or expired authentication session') from exc
+            raise HTTPException(status_code=503, detail='Authentication service temporarily unavailable') from exc
+        except Exception as exc:
+            # A network failure does not mean the user's credentials are invalid.
+            raise HTTPException(status_code=503, detail='Authentication service temporarily unavailable') from exc
     else:
-        # Supabase not connected yet - decode token payload directly for development
-        import jwt
-        try:
-            payload = jwt.decode(token, options={"verify_signature": False})
-            user_id = payload.get("sub")
-            email = payload.get("email")
-            user_metadata = payload.get("user_metadata", {})
-        except Exception as e:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"Could not parse token: {e}"
-            )
+        raise HTTPException(status_code=503, detail='Authentication service unavailable')
 
     if not user_id:
         raise HTTPException(
@@ -94,7 +79,7 @@ async def get_current_user(
             "id": user_id,
             "email": email or "",
             "full_name": user_metadata.get("full_name") or (email.split("@")[0] if email else "User"),
-            "role": user_metadata.get("role", "customer"),
+            "role": "customer",
             "is_active": True,
             "must_change_password": user_metadata.get("must_change_password", False)
         }

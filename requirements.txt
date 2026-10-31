@@ -1,0 +1,15 @@
+fastapi
+uvicorn
+pydantic
+pydantic-settings
+pillow
+imagehash
+requests
+httpx
+exifread
+supabase
+pyjwt
+python-multipart
+numpy
+opencv-python
+imageio-ffmpeg

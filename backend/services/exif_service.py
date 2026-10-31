@@ -50,6 +50,8 @@ class EXIFService:
             if datetime_val:
                 exif_data["DateTime"] = datetime_val
             exif_data["HasGPS"] = has_gps
+            exif_data['Source'] = 'Original photo EXIF'
+            exif_data['RawTags'] = {str(key): str(value) for key, value in tags.items()}
 
             # Camera Make/Model Scoring
             if make or model:

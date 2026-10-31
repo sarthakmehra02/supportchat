@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
+import { chooseQueueClaim, startPolling } from '../services/agentPolling';
 import { useAuth } from '../context/AuthContext';
 import { ClaimCard } from '../components/ClaimCard';
 import { StatusBadge } from '../components/StatusBadge';
@@ -14,18 +15,20 @@ import {
 
 export const AgentPortal = () => {
     const { user, profile } = useAuth();
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
     const targetClaimId = searchParams.get('claim_id') || searchParams.get('id');
 
     const [claims, setClaims] = useState([]);
     const [filterStatus, setFilterStatus] = useState('flagged');
     const [selectedClaim, setSelectedClaim] = useState(null);
+    const selectedClaimId = useRef(null);
     const [claimContext, setClaimContext] = useState(null);
     const [agentNotes, setAgentNotes] = useState('');
     const [agentChatText, setAgentChatText] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [isResolving, setIsResolving] = useState(false);
     const [isSendingMsg, setIsSendingMsg] = useState(false);
+    const [connectionError, setConnectionError] = useState('');
 
     // Dynamic Specialist Identity (Defaults to logged in profile or selectable for testing)
     const [activeAgentId, setActiveAgentId] = useState(profile?.id || 'ag_101');
@@ -42,6 +45,24 @@ export const AgentPortal = () => {
     const [lockInfo, setLockInfo] = useState(null);
     const [isLockedByOther, setIsLockedByOther] = useState(false);
 
+    const clearSelection = (missingId = null) => {
+        if (missingId && selectedClaimId.current !== missingId) return;
+        selectedClaimId.current = null;
+        setSelectedClaim(null);
+        setClaimContext(null);
+        setAgentNotes('');
+        setAgentChatText('');
+        setLockInfo(null);
+        setIsLockedByOther(false);
+        if (missingId && targetClaimId === missingId) {
+            setSearchParams(params => {
+                params.delete('claim_id');
+                params.delete('id');
+                return params;
+            }, { replace: true });
+        }
+    };
+
     const fetchClaims = async (status = filterStatus) => {
         try {
             setIsLoading(true);
@@ -53,37 +74,37 @@ export const AgentPortal = () => {
                 return db - da;
             });
             setClaims(sorted);
-
-            if (sorted.length > 0) {
-                // If specific claim was linked in URL (e.g. from customer modal), prioritize selecting it
-                const target = targetClaimId ? sorted.find(c => c.id === targetClaimId || c.order_id === targetClaimId) : null;
-                if (target) {
-                    handleSelectClaim(target);
-                } else if (!selectedClaim || !sorted.find(c => c.id === selectedClaim.id)) {
-                    handleSelectClaim(sorted[0]);
-                }
-            } else if (targetClaimId && filterStatus !== 'all') {
-                setFilterStatus('all');
+            setConnectionError('');
+            const next = chooseQueueClaim(sorted, selectedClaimId.current, targetClaimId);
+            if (next) {
+                if (next.id !== selectedClaimId.current) handleSelectClaim(next);
+                else setSelectedClaim(next);
+            } else {
+                clearSelection();
+                if (targetClaimId && status !== 'all') setFilterStatus('all');
             }
+            return true;
         } catch (err) {
-            console.error('Fetch claims error:', err);
+            setConnectionError(err.message || 'Cannot reach the backend. Retrying shortly.');
+            return false;
         } finally {
             setIsLoading(false);
         }
     };
 
     useEffect(() => {
-        fetchClaims(filterStatus);
-        const interval = setInterval(() => fetchClaims(filterStatus), 6000);
-        return () => clearInterval(interval);
-    }, [filterStatus]);
+        return startPolling(async () => {
+            if (!await fetchClaims(filterStatus)) throw new Error('Queue unavailable');
+        }, { intervalMs: 6000, immediate: true });
+    }, [filterStatus, targetClaimId]);
 
     // Live polling for selected claim transcript and lock status
     useEffect(() => {
         if (!selectedClaim) return;
-        const interval = setInterval(async () => {
-            try {
+        let active = true;
+        const stop = startPolling(async () => {
                 const ctx = await api.getClaimContext(selectedClaim.id);
+                if (!active || selectedClaimId.current !== selectedClaim.id) return;
                 if (ctx && ctx.messages) {
                     setClaimContext(ctx);
                 }
@@ -94,26 +115,35 @@ export const AgentPortal = () => {
                     setLockInfo(null);
                     setIsLockedByOther(false);
                 }
-            } catch (err) {
-                // Background poll
+        }, { onError: err => {
+            if (err.status === 404) {
+                clearSelection(selectedClaim.id);
+                setClaims(prev => prev.filter(c => c.id !== selectedClaim.id));
+                return false;
             }
-        }, 2500);
-        return () => clearInterval(interval);
+            setConnectionError(err.message || 'Cannot reach the backend. Retrying shortly.');
+            return err.status !== 401 && err.status !== 403;
+        } });
+        return () => { active = false; stop(); };
     }, [selectedClaim?.id, activeAgentId]);
 
     const handleSelectClaim = async (claim) => {
+        selectedClaimId.current = claim.id;
         setSelectedClaim(claim);
+        setClaimContext(null);
         setAgentNotes(claim.agent_notes || '');
         setIsLockedByOther(false);
         setLockInfo(null);
 
         try {
             const ctx = await api.getClaimContext(claim.id);
+            if (selectedClaimId.current !== claim.id) return;
             setClaimContext(ctx);
 
             // Attempt to acquire atomic exclusive lock
             try {
                 const lockRes = await api.lockClaim(claim.id, activeAgentId, activeAgentName);
+                if (selectedClaimId.current !== claim.id) return;
                 setLockInfo({
                     agent_id: activeAgentId,
                     agent_name: activeAgentName,
@@ -130,7 +160,12 @@ export const AgentPortal = () => {
                 }
             }
         } catch (err) {
-            console.error('Fetch context error:', err);
+            if (err.status === 404) {
+                clearSelection(claim.id);
+                setClaims(prev => prev.filter(c => c.id !== claim.id));
+            } else {
+                setConnectionError(err.message || 'Cannot reach the backend. Retrying shortly.');
+            }
         }
     };
 
@@ -225,6 +260,7 @@ export const AgentPortal = () => {
                 <aside className="w-80 bg-surface flex flex-col shrink-0 border-r border-slate-border">
                     {/* Queue Filter Bar */}
                     <div className="p-4 border-b border-slate-border space-y-3">
+                        {connectionError && <p role="status" className="text-xs text-status-review">{connectionError}</p>}
                         <div className="flex items-center justify-between">
                             <span className="text-xs font-medium text-ink">Verification Queue</span>
                             <div className="flex items-center gap-1.5">
@@ -444,8 +480,9 @@ export const AgentPortal = () => {
                                     {/* Forensics Badge */}
                                     <FraudBadge
                                         score={selectedClaim.fraud_score}
-                                        vision={selectedClaim.vision_analysis || {}}
-                                        exif={selectedClaim.exif_data || {}}
+                                        vision={(claimContext?.claim || selectedClaim).vision_analysis || {}}
+                                        exif={(claimContext?.claim || selectedClaim).exif_data || {}}
+                                        videoEvidence={(claimContext?.claim || selectedClaim).video_evidence}
                                         flags={selectedClaim.fraud_flags || []}
                                     />
                                 </div>

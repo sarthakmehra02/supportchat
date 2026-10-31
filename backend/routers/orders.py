@@ -139,6 +139,19 @@ def get_demo_orders(user_email: str) -> List[Dict[str, Any]]:
 
 def annotate_claim_eligibility(order: Dict[str, Any], window_days: int = 30) -> Dict[str, Any]:
     """Computes return window eligibility and explains reasons if locked."""
+    # Supabase's joined relation and demo orders share one frontend contract.
+    order = dict(order)
+    items = []
+    for source in order.get("items", order.get("order_items", [])) or []:
+        item = dict(source)
+        product = item.get("products") or {}
+        item["product_name"] = item.get("product_name") or product.get("name") or "Purchased item"
+        item["sku"] = item.get("sku") or product.get("sku")
+        item["category"] = item.get("category") or product.get("category")
+        if not item.get("image_url") and item.get("sku"):
+            item["image_url"] = f"/seed/product_images/{item['sku']}/front_1.jpg"
+        items.append(item)
+    order["items"] = items
     now = datetime.datetime.now(datetime.timezone.utc)
     status = order.get("status")
     delivered_at_str = order.get("delivered_at")
@@ -153,7 +166,7 @@ def annotate_claim_eligibility(order: Dict[str, Any], window_days: int = 30) -> 
 
         if status != "delivered":
             item["can_claim"] = False
-            item["ineligible_reason"] = f"Item is not yet delivered ({status.title()})"
+            item["ineligible_reason"] = f"Item is not yet delivered ({str(status or 'pending').title()})"
             continue
 
         if not delivered_at_str:
@@ -163,11 +176,16 @@ def annotate_claim_eligibility(order: Dict[str, Any], window_days: int = 30) -> 
 
         try:
             delivered_at = datetime.datetime.fromisoformat(delivered_at_str.replace("Z", "+00:00"))
+            if delivered_at.tzinfo is None:
+                delivered_at = delivered_at.replace(tzinfo=datetime.timezone.utc)
             delta = now - delivered_at
             days_since = delta.days
             item["days_since_delivery"] = days_since
 
-            if days_since > window_days:
+            if days_since < 0:
+                item["can_claim"] = False
+                item["ineligible_reason"] = "Delivery date is in the future"
+            elif now > delivered_at + datetime.timedelta(days=window_days):
                 item["can_claim"] = False
                 expiry_date = (delivered_at + datetime.timedelta(days=window_days)).strftime("%d %b %Y")
                 item["ineligible_reason"] = f"Return window closed on {expiry_date} ({days_since} days since delivery, max {window_days} days)"
@@ -177,8 +195,8 @@ def annotate_claim_eligibility(order: Dict[str, Any], window_days: int = 30) -> 
                 item["ineligible_reason"] = None
                 item["eligible_info"] = f"Eligible for refund/claim ({days_left} of {window_days} days remaining)"
         except Exception:
-            item["can_claim"] = True
-            item["ineligible_reason"] = None
+            item["can_claim"] = False
+            item["ineligible_reason"] = "Delivery date could not be verified"
 
     return order
 

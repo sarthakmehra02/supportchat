@@ -32,6 +32,9 @@ import cv2
 from PIL import Image
 import imagehash
 import imageio_ffmpeg
+from pathlib import Path
+from backend.services.video_metadata import extract_video_metadata
+from backend.services.evidence_storage import evidence_storage
 
 # Configurable video constraints
 MAX_VIDEO_DURATION_SECONDS = 6.0
@@ -40,12 +43,7 @@ MAX_VIDEOS_PER_CLAIM = 3
 MAX_VIDEO_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB per video
 MAX_BATCH_FILE_SIZE_BYTES = 60 * 1024 * 1024  # 60 MB total per upload
 
-# Persistence directories for media serving
-EVIDENCE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "uploads", "evidence"))
-VIDEOS_DIR = os.path.join(EVIDENCE_DIR, "videos")
-FRAMES_DIR = os.path.join(EVIDENCE_DIR, "frames")
-os.makedirs(VIDEOS_DIR, exist_ok=True)
-os.makedirs(FRAMES_DIR, exist_ok=True)
+# Evidence is retained in private cloud storage, never a local uploads folder.
 
 MIN_FRAME_RESOLUTION = (120, 120)
 MAX_FRAME_RESOLUTION = (4096, 4096)
@@ -441,17 +439,9 @@ class VideoProcessingService:
 
             frame_id = f"frm_{video_id}_{idx}_{int(ts)}s"
             frame_filename = f"{frame_id}.jpg"
-            perm_frame_path = os.path.join(FRAMES_DIR, frame_filename)
-            try:
-                with open(perm_frame_path, "wb") as ff:
-                    ff.write(frame_bytes)
-            except Exception as fe:
-                print(f"[VideoProcessing] Error saving frame to disk: {fe}")
+            evidence_storage.put('frames', frame_filename, frame_bytes, 'image/jpeg')
 
-            import base64
-            b64_str = base64.b64encode(frame_bytes).decode("utf-8") if frame_bytes else ""
             frame_storage_url = f"/api/media/frames/{frame_filename}"
-            preview_data_url = f"data:image/jpeg;base64,{b64_str}" if b64_str else frame_storage_url
 
             frame_obj = VideoFrameInfo(
                 frame_id=frame_id,
@@ -470,7 +460,7 @@ class VideoProcessingService:
                 frame_bytes=frame_bytes,
                 storage_path=frame_storage_url,
                 frame_url=frame_storage_url,
-                preview_url=preview_data_url
+                preview_url=frame_storage_url
             )
             frames.append(frame_obj)
 
@@ -661,14 +651,7 @@ class VideoProcessingService:
             if not clean_name.endswith(clean_ext):
                 clean_name = f"{clean_name}{clean_ext}"
             saved_vid_name = f"{val_res.video_id}_{clean_name}"
-            perm_video_path = os.path.join(VIDEOS_DIR, saved_vid_name)
-            try:
-                with open(perm_video_path, "wb") as vf:
-                    vf.write(file_bytes)
-            except Exception as ve:
-                print(f"[VideoProcessing] Error saving video to disk: {ve}")
-
-            video_storage_url = f"/api/media/videos/{saved_vid_name}"
+            video_storage_url, original_metadata = evidence_storage.prepare_video(temp_path, saved_vid_name, val_res.mime_type)
 
             return {
                 "success": True,
@@ -677,6 +660,7 @@ class VideoProcessingService:
                 "validation": asdict(val_res),
                 "storage_path": video_storage_url,
                 "preview_url": video_storage_url,
+                "metadata": original_metadata,
                 "total_frames_extracted": len(raw_frames),
                 "filtered_frames_count": len(filtered_frames),
                 "identity_frames_count": len(identity_frames),

@@ -1,13 +1,14 @@
 import os
 import sys
 from pydantic_settings import BaseSettings
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from typing import List, Optional, Any
 
 class Settings(BaseSettings):
     # App Settings
     APP_NAME: str = "Claims Support Platform v2"
     DEBUG: bool = False
+    ALLOW_DEV_AUTH: bool = False
 
     @field_validator("DEBUG", mode="before")
     @classmethod
@@ -25,6 +26,7 @@ class Settings(BaseSettings):
     LLM_FALLBACK_MODEL: str = os.getenv("LLM_FALLBACK_MODEL", "meta/llama-3.1-70b-instruct")
     VISION_MODEL: str = os.getenv("VISION_MODEL", "meta/llama-3.2-11b-vision-instruct")
     VISION_PASSES: int = int(os.getenv("VISION_PASSES", "2"))
+    VISION_REQUEST_TIMEOUT_SECONDS: float = Field(default=120.0, gt=0, le=600)
 
     # Image Similarity Provider: 'nim', 'clip', or 'disabled'
     IMAGE_SIMILARITY_PROVIDER: str = os.getenv("IMAGE_SIMILARITY_PROVIDER", "clip")

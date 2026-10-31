@@ -84,7 +84,7 @@ class ProductIdentityService:
 
         for sku, ref_hashes in self._reference_hashes.items():
             for rh in ref_hashes:
-                dist = target_phash - rh
+                dist = int(target_phash - rh)
                 if dist < min_distance:
                     min_distance = dist
                     closest_sku = sku

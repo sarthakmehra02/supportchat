@@ -113,7 +113,7 @@ CREATE POLICY "staff_and_owners_view_verifications" ON claim_video_verifications
         OR EXISTS (
             SELECT 1 FROM claims c
             WHERE c.id = claim_video_verifications.claim_id
-            AND (c.customer_id = auth.uid()::text OR auth.uid()::text = c.customer_id)
+            AND c.customer_id = auth.uid()
         )
     );
 

@@ -40,6 +40,7 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
         orderId: null,
         productName: null,
         orderAmount: null,
+        eligibleProducts: [],
         existingClaim: null
     });
 
@@ -73,11 +74,15 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
             fetchedOrders = sorted;
         } catch (err) {
             console.error('Failed to load orders:', err);
-            setError('Could not retrieve orders from server.');
+            setError(err.status === 401 ? err.message : 'Could not retrieve orders from server.');
+            if (err.status === 401) {
+                setLoading(false);
+                return;
+            }
         }
 
         try {
-            const claimsData = await api.getClaims('all');
+            const claimsData = await api.getCustomerClaims();
             const sortedClaims = (claimsData || []).slice().sort((a, b) => {
                 const da = new Date(a.updated_at || a.created_at || 0).getTime();
                 const db = new Date(b.updated_at || b.created_at || 0).getTime();
@@ -100,7 +105,7 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
                     orderNumbers.has(cOrder)
                 );
             });
-            setClaims(filtered.length > 0 ? filtered : sortedClaims);
+            setClaims(sortedClaims);
         } catch (err) {
             console.warn('Failed to load claims:', err);
         } finally {
@@ -235,7 +240,26 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
 
                         <button
                             onClick={() => {
-                                setClaimModal({ isOpen: true, orderId: null, productName: null, orderAmount: null });
+                                const eligibleProducts = orders
+                                    .flatMap(order => (order.items || []).map(item => ({
+                                        orderId: order.order_number || order.id,
+                                        productName: item.product_name,
+                                        amount: item.unit_price_inr || order.total_inr || 0,
+                                        sku: item.sku,
+                                        itemId: item.id,
+                                        canClaim: item.can_claim === true,
+                                        eligibility: item.can_claim ? item.eligible_info : item.ineligible_reason
+                                    })))
+                                    .filter(item => item.orderId && item.productName);
+
+                                setClaimModal({
+                                    isOpen: true,
+                                    orderId: null,
+                                    productName: null,
+                                    orderAmount: null,
+                                    eligibleProducts,
+                                    existingClaim: null
+                                });
                             }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white rounded-md hover:opacity-95 transition-opacity"
                             style={{ background: T.teal }}
@@ -496,6 +520,7 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
                 orderId={claimModal.orderId}
                 productName={claimModal.productName}
                 orderAmount={claimModal.orderAmount}
+                eligibleProducts={claimModal.eligibleProducts}
                 existingClaim={claimModal.existingClaim}
                 customerEmail={user?.email || profile?.email || 'customer1@example.com'}
                 onClaimCreated={() => loadData()}

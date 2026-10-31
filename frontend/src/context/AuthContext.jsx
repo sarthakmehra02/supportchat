@@ -29,17 +29,13 @@ export const AuthProvider = ({ children }) => {
         // Fallback profile if Supabase is offline or not configured yet
         let role = 'customer';
         const savedMock = localStorage.getItem('dev_auth_profile');
-        if (savedMock) {
+        if (import.meta.env.VITE_ALLOW_DEV_AUTH === 'true' && savedMock) {
             try {
                 const parsed = JSON.parse(savedMock);
                 if (parsed.email?.toLowerCase() === userEmail?.toLowerCase() && parsed.role) {
                     role = parsed.role;
                 }
             } catch (_) {}
-        }
-        if (role === 'customer') {
-            if (userEmail?.startsWith('admin@')) role = 'admin';
-            else if (userEmail?.startsWith('agent')) role = 'agent';
         }
 
         const fallback = {
@@ -66,7 +62,7 @@ export const AuthProvider = ({ children }) => {
                 } else {
                     // Check local dev test session
                     const savedMock = localStorage.getItem('dev_auth_profile');
-                    if (savedMock) {
+                    if (import.meta.env.VITE_ALLOW_DEV_AUTH === 'true' && savedMock) {
                         const parsed = JSON.parse(savedMock);
                         setUser({ id: parsed.id, email: parsed.email });
                         setProfile(parsed);
@@ -82,14 +78,20 @@ export const AuthProvider = ({ children }) => {
 
         initAuth();
 
-        const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
+        let profileTimer;
+        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, newSession) => {
+            clearTimeout(profileTimer);
             if (newSession?.user) {
                 setSession(newSession);
                 setUser(newSession.user);
-                await fetchProfile(newSession.user.id, newSession.user.email);
+                // Supabase auth callbacks run under its session lock. Query the
+                // profile after returning so token refresh cannot deadlock.
+                profileTimer = setTimeout(() => {
+                    fetchProfile(newSession.user.id, newSession.user.email);
+                }, 0);
             } else {
                 const savedMock = localStorage.getItem('dev_auth_profile');
-                if (!savedMock) {
+                if (import.meta.env.VITE_ALLOW_DEV_AUTH !== 'true' || !savedMock) {
                     setSession(null);
                     setUser(null);
                     setProfile(null);
@@ -98,7 +100,21 @@ export const AuthProvider = ({ children }) => {
             setLoading(false);
         });
 
-        return () => subscription?.unsubscribe();
+        const handleExpiredSession = () => {
+            clearTimeout(profileTimer);
+            localStorage.removeItem('dev_auth_profile');
+            setSession(null);
+            setUser(null);
+            setProfile(null);
+            setLoading(false);
+            supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+        };
+        window.addEventListener('claims:auth-expired', handleExpiredSession);
+        return () => {
+            clearTimeout(profileTimer);
+            subscription?.unsubscribe();
+            window.removeEventListener('claims:auth-expired', handleExpiredSession);
+        };
     }, []);
 
     // ── Role resolution from backend staff directory ──────────────────────────
@@ -107,7 +123,7 @@ export const AuthProvider = ({ children }) => {
     const resolveRoleFromBackend = async (email) => {
         try {
             const res = await fetch('/api/admin/agents', {
-                headers: { 'Authorization': 'Bearer dev_token_admin_system' }
+                headers: { 'Authorization': `Bearer ${(await supabase.auth.getSession()).data.session?.access_token || ''}` }
             });
             if (res.ok) {
                 const agents = await res.json();
@@ -130,7 +146,7 @@ export const AuthProvider = ({ children }) => {
                     'customer1@example.com', 'customer2@example.com', 'customer3@example.com',
                     'customer4@example.com', 'customer5@example.com'
                 ];
-                if (validTestEmails.includes(email.toLowerCase()) && password === 'Test@1234!') {
+                if (import.meta.env.VITE_ALLOW_DEV_AUTH === 'true' && validTestEmails.includes(email.toLowerCase()) && password === 'Test@1234!') {
                     // --- Step 1: email-prefix guess (safe default) ---
                     let role = 'customer';
                     if (email.startsWith('admin')) role = 'admin';
@@ -160,6 +176,7 @@ export const AuthProvider = ({ children }) => {
             }
 
             if (data?.user) {
+                localStorage.removeItem('dev_auth_profile');
                 setUser(data.user);
                 setSession(data.session);
                 const prof = await fetchProfile(data.user.id, data.user.email);
@@ -187,6 +204,7 @@ export const AuthProvider = ({ children }) => {
             });
             if (error) {
                 // If remote signup failed (e.g. database error saving new user), create verified local dev customer profile
+                if (import.meta.env.VITE_ALLOW_DEV_AUTH !== 'true') throw error;
                 console.warn("Supabase signup returned error, falling back to local customer profile:", error);
                 const devProfile = {
                     id: `cust_${Math.random().toString(36).substring(2, 9)}`,

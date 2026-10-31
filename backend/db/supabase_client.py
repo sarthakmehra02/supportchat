@@ -4,8 +4,11 @@ import uuid
 import datetime
 import json
 from typing import Dict, Any, List, Optional
-from supabase import create_client, Client
+from supabase import create_client, Client, ClientOptions
+import httpx
 from backend.config import settings
+from backend.serialization import json_safe as _json_safe
+
 
 class DatabaseManager:
     """
@@ -61,7 +64,8 @@ class DatabaseManager:
             try:
                 self.client = create_client(
                     settings.SUPABASE_URL,
-                    settings.SUPABASE_SERVICE_ROLE_KEY
+                    settings.SUPABASE_SERVICE_ROLE_KEY,
+                    options=ClientOptions(storage_client_timeout=120, httpx_client=httpx.Client(timeout=120, http2=False))
                 )
                 print("[DB] Connected to Supabase via Service Role Key.")
             except Exception as e:
@@ -71,7 +75,8 @@ class DatabaseManager:
             try:
                 self.client = create_client(
                     settings.SUPABASE_URL,
-                    settings.SUPABASE_ANON_KEY
+                    settings.SUPABASE_ANON_KEY,
+                    options=ClientOptions(storage_client_timeout=120, httpx_client=httpx.Client(timeout=120, http2=False))
                 )
                 print("[DB] Connected to Supabase via Anon Key (read-only / limited).")
             except Exception as e:
@@ -101,7 +106,7 @@ class DatabaseManager:
             try:
                 with open(local_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    if isinstance(data, dict) and len(data) > 0:
+                    if isinstance(data, dict):
                         self._memory_claims = data
                         return
             except Exception as e:
@@ -155,13 +160,14 @@ class DatabaseManager:
         self._save_local_claims()
 
     def clear_all_claims(self):
-        """Resets all claims back to clean default seed claims for a fresh start."""
-        self._init_seed_claims()
+        """Clear claim records without recreating seed claims or changing orders."""
         if self.client:
-            try:
-                self.client.table("claims").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
-            except Exception as e:
-                pass
+            self.client.table("claims").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        self._memory_claims.clear()
+        self._memory_videos.clear()
+        self._memory_video_frames.clear()
+        self._memory_verifications.clear()
+        self._save_local_claims()
 
     @property
     def is_connected(self) -> bool:
@@ -303,9 +309,18 @@ class DatabaseManager:
 
         if self.client:
             try:
-                self.client.table("profiles").update({
-                    "role": assigned_role
-                }).or_(f"id.eq.{matched_rec['id']},email.eq.{matched_email}").execute()
+                # Locally generated fallback IDs (ag_...) are not UUIDs and
+                # cannot be compared with profiles.id in Postgres.  The
+                # in-memory record is still authoritative for offline/test
+                # agents; only send an id filter when it is schema-valid.
+                if self._is_valid_uuid(str(matched_rec.get("id", ""))):
+                    self.client.table("profiles").update({
+                        "role": assigned_role
+                    }).or_(f"id.eq.{matched_rec['id']},email.eq.{matched_email}").execute()
+                else:
+                    self.client.table("profiles").update({
+                        "role": assigned_role
+                    }).eq("email", matched_email).execute()
             except Exception as e:
                 print(f"[DB] Error updating agent role in Supabase: {e}")
 
@@ -318,7 +333,10 @@ class DatabaseManager:
 
         if self.client:
             try:
-                self.client.table("profiles").delete().or_(f"id.eq.{agent_id},email.eq.{agent_id}").execute()
+                if self._is_valid_uuid(str(agent_id)):
+                    self.client.table("profiles").delete().or_(f"id.eq.{agent_id},email.eq.{agent_id}").execute()
+                elif "@" in str(agent_id):
+                    self.client.table("profiles").delete().eq("email", agent_id).execute()
             except Exception as e:
                 print(f"[DB] Error deleting agent from profiles: {e}")
         return True
@@ -392,9 +410,10 @@ class DatabaseManager:
 
         if self.client:
             try:
-                res = self.client.table("claims").select("*").or_(f"id.eq.{claim_id},claim_number.eq.{claim_id}").single().execute()
+                key = "id" if self._is_valid_uuid(claim_id) else "claim_number"
+                res = self.client.table("claims").select("*").eq(key, claim_id).limit(1).execute()
                 if res.data:
-                    c = self._normalize_claim_row(res.data)
+                    c = self._normalize_claim_row(res.data[0])
                     self._memory_claims[c["id"]] = c
                     return c
             except Exception as e:
@@ -403,7 +422,8 @@ class DatabaseManager:
 
     def create_claim(self, claim_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a new claim record."""
-        claim_id = claim_data.get("id") or f"clm_{uuid.uuid4().hex[:8]}"
+        claim_data = _json_safe(claim_data)
+        claim_id = claim_data.get("id") or str(uuid.uuid4())
         claim_data["id"] = claim_id
         if "created_at" not in claim_data:
             claim_data["created_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -413,16 +433,33 @@ class DatabaseManager:
 
         if self.client:
             try:
-                # Map to initial_schema columns
+                # Map to initial_schema columns. Only persist claims when the
+                # required relational UUIDs can be resolved; synthetic test
+                # records remain in the local compatibility store.
+                order_rec = self.get_order(claim_data.get("order_id")) if claim_data.get("order_id") else None
+                order_item_id = claim_data.get("order_item_id") or (order_rec or {}).get("order_item_id")
+                customer_id = claim_data.get("customer_uuid") or (order_rec or {}).get("customer_id") or claim_data.get("customer_id")
+                if not (self._is_valid_uuid(str(order_item_id or "")) and self._is_valid_uuid(str(customer_id or ""))):
+                    return claim_data
+
+                if not self._is_valid_uuid(claim_id):
+                    self._memory_claims.pop(claim_id, None)
+                    claim_id = str(uuid.uuid4())
+                    claim_data['id'] = claim_id
+                    self._memory_claims[claim_id] = claim_data
+                    self._save_local_claims()
+
                 insert_payload = {
-                    "id": str(uuid.uuid4()) if not self._is_valid_uuid(claim_id) else claim_id,
+                    "id": claim_id,
                     "claim_number": f"CLM-{claim_id[-6:].upper()}",
+                    "order_item_id": order_item_id,
+                    "customer_id": customer_id,
                     "status": "in_review" if claim_data.get("status") == "flagged" else claim_data.get("status", "draft"),
                     "defect_text": claim_data.get("defect_description", ""),
                     "refund_amount_inr": float(claim_data.get("refund_amount", 0.0)),
                     "fraud_score": int(claim_data.get("fraud_score", 0)),
                     "reason_codes": claim_data.get("fraud_flags", []),
-                    "verification": claim_data.get("policy_check", {}),
+                    "verification": self._claim_verification(claim_data),
                     "resolution_note": claim_data.get("resolution", "")
                 }
                 # Optional foreign keys if matching UUIDs exist
@@ -435,6 +472,7 @@ class DatabaseManager:
 
     def update_claim(self, claim_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Update existing claim attributes."""
+        updates = _json_safe(updates)
         existing = self.get_claim(claim_id) or {}
         existing.update(updates)
         existing["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -449,6 +487,8 @@ class DatabaseManager:
                     db_updates["status"] = "in_review" if st == "flagged" else st
                 if "agent_notes" in updates:
                     db_updates["resolution_note"] = updates["agent_notes"]
+                if any(key in updates for key in ('image_url', 'exif_data', 'vision_analysis', 'video_evidence', 'policy_check', 'messages')):
+                    db_updates['verification'] = self._claim_verification(existing)
                 if db_updates and self._is_valid_uuid(claim_id):
                     self.client.table("claims").update(db_updates).eq("id", claim_id).execute()
             except Exception as e:
@@ -464,15 +504,22 @@ class DatabaseManager:
         # 1. Search database if connected
         if self.client:
             try:
-                res = self.client.table("orders").select("*, order_items(*, products(*))").or_(f"order_number.eq.{clean_id},id.eq.{clean_id}").single().execute()
+                query = self.client.table("orders").select("*, order_items(*, products(*))")
+                query = query.eq('id' if self._is_valid_uuid(clean_id) else 'order_number', clean_id)
+                res = query.single().execute()
                 if res.data:
                     items = res.data.get("order_items", [])
                     first_prod = items[0].get("products", {}) if items else {}
                     return {
+                        "id": res.data.get("id"),
                         "order_id": res.data.get("order_number", clean_id),
+                        "customer_id": res.data.get("customer_id"),
+                        "order_item_id": items[0].get("id") if items else None,
+                        "sku": first_prod.get('sku'),
+                        "product_category": first_prod.get('category'),
                         "product_name": first_prod.get("name", "Purchased Catalog Item"),
                         "amount": float(res.data.get("total_inr", 0.0)),
-                        "purchase_date": res.data.get("placed_at", "2026-09-20"),
+                        "purchase_date": res.data.get('delivered_at') or res.data.get("placed_at"),
                         "status": res.data.get("status", "delivered")
                     }
             except Exception:
@@ -613,13 +660,27 @@ class DatabaseManager:
         except Exception as e:
             print(f"[DB] AI call log error: {e}")
 
+    @staticmethod
+    def _claim_verification(claim):
+        """Use the existing JSONB column so metadata needs no schema change."""
+        return {
+            **(claim.get('policy_check') or {}),
+            'evidence': {key: claim[key] for key in (
+                'image_url', 'exif_data', 'vision_analysis', 'video_evidence',
+                'product_name', 'order_id', 'customer_email', 'messages', 'session_id',
+            ) if key in claim},
+        }
+
     def _normalize_claim_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
         """Convert a database row into a standardized ClaimResponse dict."""
+        verification = row.get('verification') or {}
+        evidence = verification.get('evidence') or {}
+        row = {**evidence, **row}
         status_val = row.get("status", "draft")
         if status_val == "in_review":
             status_val = "flagged"
 
-        return {
+        return _json_safe({
             "id": str(row.get("id")),
             "customer_id": str(row.get("customer_id") or "cust_101"),
             "customer_email": row.get("customer_email") or "customer@example.com",
@@ -630,16 +691,19 @@ class DatabaseManager:
             "image_url": row.get("image_url"),
             "exif_data": row.get("exif") or row.get("exif_data") or {},
             "vision_analysis": row.get("vision_analysis") or {},
+            "video_evidence": row.get('video_evidence'),
+            "messages": row.get('messages'),
+            "session_id": row.get('session_id'),
             "fraud_score": int(row.get("fraud_score") or 0),
             "fraud_flags": row.get("reason_codes") or row.get("fraud_flags") or [],
             "status": status_val,
             "resolution": row.get("resolution_note") or row.get("resolution"),
-            "policy_check": row.get("verification") or row.get("policy_check"),
+            "policy_check": {k: v for k, v in verification.items() if k != 'evidence'} or row.get("policy_check"),
             "agent_id": str(row.get("assigned_agent_id") or row.get("agent_id") or "") or None,
             "agent_notes": row.get("resolution_note") or row.get("agent_notes"),
             "created_at": row.get("created_at"),
             "updated_at": row.get("updated_at")
-        }
+        })
 
     def _is_valid_uuid(self, val: Any) -> bool:
         if not val or not isinstance(val, str):
@@ -668,7 +732,7 @@ class DatabaseManager:
                     "id": vid_id,
                     "claim_id": cid if self._is_valid_uuid(cid) else None,
                     "customer_id": str(video_data.get("customer_id", "cust_100")),
-                    "storage_path": video_data.get("storage_path"),
+                    "storage_path": video_data.get("storage_url") or video_data.get("storage_path"),
                     "original_filename": video_data.get("original_filename", "video.mp4"),
                     "file_size": int(video_data.get("file_size", 0)),
                     "duration": float(video_data.get("duration", 0.0)),
@@ -703,6 +767,7 @@ class DatabaseManager:
 
     def save_claim_video_frames(self, video_id: str, frames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Record extracted frame metadata in memory and Supabase."""
+        frames = _json_safe(frames)
         self._memory_video_frames[video_id] = frames
         if self.client and frames:
             try:
@@ -715,7 +780,7 @@ class DatabaseManager:
                         "claim_id": cid if self._is_valid_uuid(cid) else None,
                         "frame_index": int(f.get("frame_index", 0)),
                         "timestamp_seconds": float(f.get("timestamp", 0.0)),
-                        "storage_path": f.get("storage_path"),
+                        "storage_path": f.get("storage_url") or f.get("storage_path"),
                         "blur_score": float(f.get("blur_score", 0.0)),
                         "brightness": float(f.get("brightness", 0.0)),
                         "quality_score": float(f.get("quality_score", 0.0)),

@@ -1,13 +1,15 @@
 import os
 import datetime
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status, Depends
+from backend.auth.deps import require_role
 from typing import Optional, List, Dict, Any
 from backend.models.claim import ClaimResponse, ClaimResolveRequest, ClaimLockRequest
-from backend.db.supabase_client import db_manager
+from backend.db.supabase_client import db_manager, _json_safe
 from backend.services.redis_service import session_store
 from scripts.seed import PRODUCTS_CATALOG
+from backend.services.video_metadata import enrich_existing_video_metadata
 
-router = APIRouter(prefix="/api/agent", tags=["Agent Portal"])
+router = APIRouter(prefix="/api/agent", tags=["Agent Portal"], dependencies=[Depends(require_role(['agent', 'admin']))])
 
 # In-memory lock registry: claim_id -> { "agent_id": str, "agent_name": str, "locked_at": datetime }
 CLAIM_LOCKS: Dict[str, Dict[str, Any]] = {}
@@ -60,7 +62,7 @@ def get_agent_claims(
                     "product_name": sess_data.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item"),
                     "order_id": order_id,
                     "defect_description": sess_data.get("defect_description") or "Customer requested live specialist handover.",
-                    "image_url": sess_data.get("image_url") or "/seed/product_images/DEFAULT/front_1.jpg",
+                    "image_url": sess_data.get("image_url"),
                     "fraud_score": 15,
                     "fraud_flags": ["Customer requested live human support handover"],
                     "status": "flagged",
@@ -90,6 +92,10 @@ def get_agent_claims(
             c["locked_by"] = None
             c["locked_agent_id"] = None
             c["locked_at"] = None
+
+    # Supabase/analytics libraries may return NumPy scalar values. Normalize
+    # before FastAPI hands the payload to Pydantic's response serializer.
+    all_claims = _json_safe(all_claims)
 
     # Always sort all claims newest first (by updated_at, created_at)
     all_claims.sort(
@@ -167,14 +173,14 @@ def lock_claim(claim_id: str, payload: ClaimLockRequest):
         "locked_at": now_iso
     })
 
-    return {
+    return _json_safe({
         "status": "locked",
         "claim_id": claim_id,
         "locked_by": payload.agent_name,
         "locked_agent_id": payload.agent_id,
         "locked_at": now_iso,
         "ttl_seconds": LOCK_TTL_SECONDS
-    }
+    })
 
 @router.post("/claims/{claim_id}/unlock")
 def unlock_claim(claim_id: str, payload: ClaimLockRequest):
@@ -212,14 +218,18 @@ def get_claim_chat_context(claim_id: str):
     catalog_reference_url = None
     catalog_sku = None
 
+    order_record = db_manager.get_order(claim.get('order_id')) if claim.get('order_id') else None
+    if order_record and order_record.get('sku'):
+        catalog_sku = order_record['sku']
+        catalog_reference_url = f'/seed/product_images/{catalog_sku}/front_1.jpg'
+
     for prod in PRODUCTS_CATALOG:
+        if catalog_reference_url:
+            break
         if prod["name"].lower() in product_name.lower() or product_name.lower() in prod["name"].lower():
             catalog_sku = prod["sku"]
             catalog_reference_url = f"/seed/product_images/{prod['sku']}/front_1.jpg"
             break
-
-    if not catalog_reference_url and PRODUCTS_CATALOG:
-        catalog_reference_url = f"/seed/product_images/{PRODUCTS_CATALOG[0]['sku']}/front_1.jpg"
 
     # 2. Search active sessions
     matched_session = None
@@ -272,7 +282,8 @@ def get_claim_chat_context(claim_id: str):
             all_frames.extend(frms)
         claim["video_frames"] = all_frames
     else:
-        v_ev = claim.get("video_evidence", {})
+        # Photo-only and newly escalated claims legitimately have SQL/JSON null.
+        v_ev = claim.get("video_evidence") or {}
         if v_ev.get("videos_summary") and not claim.get("videos"):
             claim["videos"] = v_ev["videos_summary"]
         if v_ev.get("frames_summary") and not claim.get("video_frames"):
@@ -288,7 +299,8 @@ def get_claim_chat_context(claim_id: str):
             "summary": video_verif.get("summary", "")
         }
 
-    return {
+    enrich_existing_video_metadata(claim)
+    return _json_safe({
         "claim_id": claim_id,
         "session_id": session_id,
         "messages": messages,
@@ -296,7 +308,7 @@ def get_claim_chat_context(claim_id: str):
         "catalog_reference_url": catalog_reference_url,
         "lock_info": lock_info,
         "claim": claim
-    }
+    })
 
 @router.post("/claims/{claim_id}/resolve")
 def resolve_claim(claim_id: str, payload: ClaimResolveRequest):

@@ -28,3 +28,23 @@ dist/
 build/
 .npm
 .vite/
+
+# Local claim cleanup utility and recovery exports
+/scripts/clear_claim_history.py
+/backups/
+/uploads/
+
+# Local test suites, evaluation tools, and generated claim state
+/tests/
+/frontend/tests/
+/test.py
+/scripts/test_*.py
+/scripts/run_eval.py
+/scripts/check_models.py
+/backend/db/local_claims_store.json
+
+# One-time data cleanup and evidence migration tools
+/scripts/deduplicate_order_items.py
+/scripts/remove_undelivered_orders.py
+/scripts/migrate_uploads_to_cloud.py
+/scripts/sync_cloud_claims.py

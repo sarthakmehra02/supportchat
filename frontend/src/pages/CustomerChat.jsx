@@ -1,5 +1,6 @@
 import { useAuth } from '../context/AuthContext';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { waitForVideoTask } from '../services/videoPolling';
 import { api } from '../services/api';
 import { ChatWindow } from '../components/ChatWindow';
 import { ChatInput } from '../components/ChatInput';
@@ -55,6 +56,8 @@ export const CustomerChat = () => {
     const [ratingSubmitting, setRatingSubmitting] = useState(false);
 
     const { user, profile } = useAuth();
+    const videoJobRef = useRef(null);
+    useEffect(() => () => videoJobRef.current?.abort(), []);
 
     // Initialize Chat Session on Mount
     useEffect(() => {
@@ -108,7 +111,13 @@ export const CustomerChat = () => {
                 if (history?.claim_id && (!claimResolution || !claimResolution.claim_id)) {
                     setClaimResolution(prev => ({ ...(prev || {}), claim_id: history.claim_id }));
                 }
-            } catch (_) {}
+            } catch (err) {
+                if (err.status === 404) {
+                    clearInterval(interval);
+                    setSessionId(null);
+                    setMessages(prev => [...prev, { sender: 'bot', text: 'This chat session has expired. Reload this page to start a new chat. Your claim history is preserved.', timestamp: new Date().toISOString() }]);
+                }
+            }
         }, 2500);
 
         return () => clearInterval(interval);
@@ -125,7 +134,7 @@ export const CustomerChat = () => {
         const interval = setInterval(async () => {
             if (resolved) return;
             try {
-                const ctx = await api.getClaimContext(claimResolution.claim_id);
+                const ctx = await api.getCustomerClaim(claimResolution.claim_id);
                 const latestStatus = ctx.claim?.status;
 
                 if (latestStatus && latestStatus !== 'flagged' && latestStatus !== 'in_review' && !resolved) {
@@ -225,7 +234,9 @@ export const CustomerChat = () => {
 
     // Handle Video Upload & Background Verification
     const handleVideoUpload = async (files) => {
-        if (!sessionId || !files || files.length === 0) return;
+        if (!sessionId || !files || files.length === 0 || videoJobRef.current) return;
+        const controller = new AbortController();
+        videoJobRef.current = controller;
         setIsProcessing(true);
         setShowImageUploadModal(false);
         setProcessingStatus('UPLOADED');
@@ -247,56 +258,19 @@ export const CustomerChat = () => {
             const uploadRes = await api.uploadVideos(sessionId, files);
             const taskId = uploadRes.task_id;
 
-            const pollInterval = setInterval(async () => {
-                try {
-                    const statusRes = await api.getVideoStatus(taskId);
-                    if (statusRes) {
-                        setProcessingStatus(statusRes.status);
-                        setProcessingStep(statusRes.step);
-                        setProcessingProgress(statusRes.progress || 0);
-
-                        if (statusRes.status === 'COMPLETED') {
-                            clearInterval(pollInterval);
-                            setIsProcessing(false);
-                            const finalRes = statusRes.result || {};
-                            const nextState = finalRes.current_state || (finalRes.status === 'flagged' ? 'ESCALATED' : 'RESOLUTION');
-                            setCurrentState(nextState);
-                            if (finalRes.mode) {
-                                setMode(finalRes.mode);
-                            } else if (nextState === 'ESCALATED' || finalRes.status === 'flagged') {
-                                setMode('human');
-                            }
-                            setClaimResolution(finalRes);
-                            if (finalRes.bot_message) {
-                                setMessages((prev) => [
-                                    ...prev,
-                                    { sender: 'bot', text: finalRes.bot_message, timestamp: new Date().toISOString() }
-                                ]);
-                            }
-                        } else if (statusRes.status === 'FAILED') {
-                            clearInterval(pollInterval);
-                            setIsProcessing(false);
-                            setMessages((prev) => [
-                                ...prev,
-                                {
-                                    sender: 'bot',
-                                    text: `Video verification could not be completed: ${statusRes.error || "Validation error"}. Please try again.`,
-                                    timestamp: new Date().toISOString()
-                                }
-                            ]);
-                        }
-                    }
-                } catch (pollErr) {
-                    console.error('Error polling video status:', pollErr);
-                }
-            }, 1200);
-
-            setTimeout(() => {
-                clearInterval(pollInterval);
-                setIsProcessing(false);
-            }, 90000);
+            const finalRes = await waitForVideoTask(signal => api.getVideoStatus(taskId, signal), {
+                signal: controller.signal,
+                onProgress: status => { setProcessingStatus(status.status); setProcessingStep(status.step); setProcessingProgress(status.progress || 0); }
+            });
+            const nextState = finalRes.current_state || (finalRes.status === 'flagged' ? 'ESCALATED' : 'RESOLUTION');
+            setCurrentState(nextState);
+            setMode(finalRes.mode || (nextState === 'ESCALATED' ? 'human' : 'bot'));
+            setClaimResolution(finalRes);
+            const history = finalRes.messages ? finalRes : await api.getChatHistory(sessionId);
+            if (history.messages) setMessages(history.messages);
 
         } catch (err) {
+            if (err.name === 'AbortError') return;
             console.error('Video upload error:', err);
             setIsProcessing(false);
             setMessages((prev) => [
@@ -307,6 +281,8 @@ export const CustomerChat = () => {
                     timestamp: new Date().toISOString()
                 }
             ]);
+        } finally {
+            if (videoJobRef.current === controller) { videoJobRef.current = null; setIsProcessing(false); }
         }
     };
 

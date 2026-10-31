@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Dict, Any
 from backend.db.supabase_client import db_manager
+from backend.config import settings
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
@@ -15,6 +16,8 @@ class AgentLoginResponse(BaseModel):
 
 @router.post("/login", response_model=AgentLoginResponse)
 def agent_login(payload: AgentLoginRequest):
+    if not settings.ALLOW_DEV_AUTH:
+        raise HTTPException(status_code=403, detail='Use Supabase sign-in; development login is disabled')
     email = payload.email.strip().lower()
     
     # Check agent in database

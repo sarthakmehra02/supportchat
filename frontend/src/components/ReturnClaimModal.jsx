@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
+import { waitForVideoTask } from '../services/videoPolling';
 import { MessageBubble } from './MessageBubble';
 import { ChatInput } from './ChatInput';
 import { ImageUploader } from './ImageUploader';
@@ -21,11 +22,13 @@ export const ReturnClaimModal = ({
     orderId = null,
     productName = null,
     orderAmount = null,
+    eligibleProducts = [],
     customerEmail = 'customer1@example.com',
     existingClaim = null,
     onClaimCreated = null
 }) => {
     const [sessionId, setSessionId] = useState(null);
+    const [sessionExpired, setSessionExpired] = useState(false);
     const [messages, setMessages] = useState([]);
     const [currentState, setCurrentState] = useState('GREETING');
     const [mode, setMode] = useState('bot'); // 'bot' or 'human'
@@ -36,9 +39,12 @@ export const ReturnClaimModal = ({
     const [processingStep, setProcessingStep] = useState('');
     const [processingProgress, setProcessingProgress] = useState(0);
     const chatBottomRef = useRef(null);
+    const videoJobRef = useRef(null);
+    useEffect(() => () => videoJobRef.current?.abort(), []);
 
-    const startSession = async (forceReset = false) => {
+    const startSession = async (forceReset = false, selectedItem = null) => {
         try {
+            setSessionExpired(false);
             setIsProcessing(true);
 
             // If we have an existing claim and not explicitly forcing reset, load it directly
@@ -67,7 +73,9 @@ export const ReturnClaimModal = ({
                         if (fresh.current_state) setCurrentState(fresh.current_state);
                         if (fresh.mode) setMode(fresh.mode);
                     }
-                } catch (_) {}
+                } catch (err) {
+                    if (err.status === 404) { setSessionExpired(true); setSessionId(null); }
+                }
                 return;
             }
 
@@ -75,9 +83,9 @@ export const ReturnClaimModal = ({
             const res = await api.startChat(
                 custId,
                 customerEmail,
-                orderId,
-                productName,
-                orderAmount,
+                selectedItem?.orderId || orderId,
+                selectedItem?.productName || productName,
+                selectedItem?.amount ?? orderAmount,
                 forceReset
             );
             setSessionId(res.session_id);
@@ -94,8 +102,22 @@ export const ReturnClaimModal = ({
                 setClaimResolution(null);
             }
 
-            if (res.messages && res.messages.length > 0) {
-                setMessages(res.messages);
+            if (!orderId && !selectedItem && res.current_state === 'GREETING') {
+                setMessages([{ sender: 'bot', text: 'Choose an order below to start your claim. Availability is based on its delivery date and return window.', timestamp: new Date().toISOString() }]);
+            } else if (res.messages && res.messages.length > 0) {
+                const eligiblePrompt = !orderId && !selectedItem && eligibleProducts.length > 0
+                    ? {
+                        sender: 'bot',
+                        text: [
+                            'Please choose one of these eligible products by entering its Order ID:',
+                            ...eligibleProducts.map((item, index) =>
+                                `${index + 1}. ${item.productName} | Order: ${item.orderId} | ₹${Number(item.amount || 0).toLocaleString('en-IN')} | ${item.eligibility}`
+                            )
+                        ].join('\n'),
+                        timestamp: new Date().toISOString()
+                    }
+                    : null;
+                setMessages(eligiblePrompt ? [...res.messages, eligiblePrompt] : res.messages);
             } else {
                 setMessages([
                     {
@@ -115,6 +137,8 @@ export const ReturnClaimModal = ({
     // Initialize or resume session whenever modal opens
     useEffect(() => {
         if (!isOpen) {
+            videoJobRef.current?.abort();
+            videoJobRef.current = null;
             setSessionId(null);
             setMessages([]);
             setClaimResolution(null);
@@ -153,7 +177,9 @@ export const ReturnClaimModal = ({
                     if (history.mode) setMode(history.mode);
                     if (history.current_state) setCurrentState(history.current_state);
                 }
-            } catch (_) {}
+            } catch (err) {
+                if (err.status === 404) { setSessionExpired(true); setSessionId(null); clearInterval(interval); }
+            }
         }, 2500);
 
         return () => clearInterval(interval);
@@ -201,7 +227,9 @@ export const ReturnClaimModal = ({
     };
 
     const handleVideoUpload = async (files) => {
-        if (!sessionId || !files || files.length === 0) return;
+        if (!sessionId || !files || files.length === 0 || videoJobRef.current) return;
+        const controller = new AbortController();
+        videoJobRef.current = controller;
         setIsProcessing(true);
         setShowPhotoUploader(false);
         setProcessingStatus('UPLOADED');
@@ -223,57 +251,22 @@ export const ReturnClaimModal = ({
             const uploadRes = await api.uploadVideos(sessionId, files);
             const taskId = uploadRes.task_id;
 
-            const pollInterval = setInterval(async () => {
-                try {
-                    const statusRes = await api.getVideoStatus(taskId);
-                    if (statusRes) {
-                        setProcessingStatus(statusRes.status);
-                        setProcessingStep(statusRes.step);
-                        setProcessingProgress(statusRes.progress || 0);
-
-                        if (statusRes.status === 'COMPLETED') {
-                            clearInterval(pollInterval);
-                            setIsProcessing(false);
-                            const finalRes = statusRes.result || {};
-                            const nextState = finalRes.current_state || (finalRes.status === 'flagged' ? 'ESCALATED' : 'RESOLUTION');
-                            setCurrentState(nextState);
-                            if (finalRes.mode) {
-                                setMode(finalRes.mode);
-                            } else if (nextState === 'ESCALATED' || finalRes.status === 'flagged') {
-                                setMode('human');
-                            }
-                            setClaimResolution(finalRes);
-                            if (finalRes.bot_message) {
-                                setMessages((prev) => [
-                                    ...prev,
-                                    { sender: 'bot', text: finalRes.bot_message, timestamp: new Date().toISOString() }
-                                ]);
-                            }
-                            if (onClaimCreated) onClaimCreated(finalRes);
-                        } else if (statusRes.status === 'FAILED') {
-                            clearInterval(pollInterval);
-                            setIsProcessing(false);
-                            setMessages((prev) => [
-                                ...prev,
-                                {
-                                    sender: 'bot',
-                                    text: `Video verification could not be completed: ${statusRes.error || "Validation error"}. Please try again.`,
-                                    timestamp: new Date().toISOString()
-                                }
-                            ]);
-                        }
-                    }
-                } catch (pollErr) {
-                    console.error('Error polling video status in modal:', pollErr);
+            const finalRes = await waitForVideoTask(signal => api.getVideoStatus(taskId, signal), {
+                signal: controller.signal,
+                onProgress: status => {
+                    setProcessingStatus(status.status); setProcessingStep(status.step); setProcessingProgress(status.progress || 0);
                 }
-            }, 1200);
-
-            setTimeout(() => {
-                clearInterval(pollInterval);
-                setIsProcessing(false);
-            }, 90000);
+            });
+            const nextState = finalRes.current_state || (finalRes.status === 'flagged' ? 'ESCALATED' : 'RESOLUTION');
+            setCurrentState(nextState);
+            setMode(finalRes.mode || (nextState === 'ESCALATED' ? 'human' : 'bot'));
+            setClaimResolution(finalRes);
+            const history = finalRes.messages ? finalRes : await api.getChatHistory(sessionId);
+            if (history.messages) setMessages(history.messages);
+            if (onClaimCreated) onClaimCreated(finalRes);
 
         } catch (err) {
+            if (err.name === 'AbortError') return;
             console.error('Error uploading video in modal:', err);
             setIsProcessing(false);
             setMessages((prev) => [
@@ -284,6 +277,8 @@ export const ReturnClaimModal = ({
                     timestamp: new Date().toISOString()
                 }
             ]);
+        } finally {
+            if (videoJobRef.current === controller) { videoJobRef.current = null; setIsProcessing(false); }
         }
     };
 
@@ -331,8 +326,6 @@ export const ReturnClaimModal = ({
     const getQuickReplies = () => {
         if (currentState === 'GREETING') {
             return [
-                { label: 'ORD-2026-100001', text: 'ORD-2026-100001' },
-                { label: 'ORD-2026-100002', text: 'ORD-2026-100002' },
                 { label: 'What is return window?', text: 'What is the return window for my product?' },
                 { label: 'Speak with Agent', text: 'I want to speak with a human agent' }
             ];
@@ -379,7 +372,9 @@ export const ReturnClaimModal = ({
                                 <h2 className="font-serif text-sm font-semibold text-ink truncate">
                                     Return & Claim Resolution Window
                                 </h2>
-                                {mode === 'human' ? (
+                                {sessionExpired ? (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-paper text-slate border border-slate-border">ARCHIVED TRANSCRIPT</span>
+                                ) : mode === 'human' ? (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-100 text-agent-blue border border-blue-200">
                                         LIVE SPECIALIST
                                     </span>
@@ -429,7 +424,7 @@ export const ReturnClaimModal = ({
                 <StateProgressBar currentState={currentState} />
 
                 {/* Handover Notice Banner */}
-                {mode === 'human' && (
+                {mode === 'human' && !sessionExpired && (
                     <div className="bg-blue-50 border-b border-blue-200 px-4 py-2 flex items-center justify-between text-xs text-agent-blue shrink-0">
                         <div className="flex items-center gap-2">
                             <UserCheck className="w-4 h-4 shrink-0" />
@@ -462,10 +457,33 @@ export const ReturnClaimModal = ({
 
                 {/* Main Scrollable Center with visible vertical scrollbar slider */}
                 <div className="flex-1 overflow-y-scroll p-4 sm:p-5 space-y-3 bg-paper custom-scrollbar">
+                    {sessionExpired && <div role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm">This chat session has expired. Your claim history is preserved. Choose New Inquiry to continue.</div>}
                     {messages.map((msg, idx) => (
                         <MessageBubble key={idx} message={msg} />
                     ))}
-
+                    {!orderId && currentState === 'GREETING' && !sessionExpired && (
+                        <div className="bg-white border border-verify-teal/30 rounded-lg p-3 space-y-2">
+                            <div className="text-xs font-semibold text-ink">Choose an order item</div>
+                            <div className="text-[11px] text-slate">Select an eligible item to continue. Unavailable items show the reason below.</div>
+                            {eligibleProducts.length === 0 && <p className="text-sm text-slate">No order items are available.</p>}
+                            <div className="space-y-1.5">
+                                {eligibleProducts.map((item, index) => (
+                                    <button
+                                        key={`${item.orderId}-${item.itemId || item.sku || index}`}
+                                        type="button"
+                                        onClick={() => startSession(false, item)}
+                                        disabled={isProcessing || !sessionId || !item.canClaim}
+                                        className="w-full text-left rounded-md border border-slate-border bg-paper px-2.5 py-2 hover:border-verify-teal hover:bg-verify-teal-light transition-colors disabled:opacity-50"
+                                    >
+                                        <div className="text-xs font-medium text-ink">{index + 1}. {item.productName}</div>
+                                        <div className="text-[11px] font-mono text-slate mt-0.5">
+                                            {item.orderId} · ₹{Number(item.amount || 0).toLocaleString('en-IN')} · {item.eligibility}
+                                        </div>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                     {isProcessing && (
                         <div className="flex items-center gap-2">
                             <div className="w-6 h-6 rounded bg-paper border border-slate-border flex items-center justify-center shrink-0">
@@ -512,7 +530,7 @@ export const ReturnClaimModal = ({
                 </div>
 
                 {/* Quick Reply Chips */}
-                {getQuickReplies().length > 0 && !isProcessing && (
+                {getQuickReplies().length > 0 && !isProcessing && !sessionExpired && (
                     <div className="px-4 py-2 bg-surface border-t border-slate-border flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
                         {getQuickReplies().map((qr, i) => (
                             <button
@@ -530,7 +548,9 @@ export const ReturnClaimModal = ({
                 <div className="shrink-0 bg-surface">
                     <ChatInput
                         onSend={handleSendMessage}
-                        disabled={isProcessing}
+                        disabled={isProcessing || !sessionId || sessionExpired}
+                        isProcessing={isProcessing}
+                        placeholder={sessionExpired ? 'Archived chat. Choose New Inquiry to continue.' : undefined}
                         showUploadOption={showPhotoUploader}
                         onTriggerUpload={() => {
                             setShowPhotoUploader(prev => !prev);

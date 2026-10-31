@@ -74,7 +74,14 @@ class ChatFSM:
                 matching_claim = None
                 for c in sorted_claims:
                     c_oid = str(c.get("order_id") or "").strip().upper()
-                    if c_oid and c_oid == clean_target_oid:
+                    # An order can legitimately have claims from different
+                    # customers in local/test data.  Resume only the claim
+                    # belonging to this customer; otherwise a stale claim
+                    # can move a newly started pre-bound session straight to
+                    # ESCALATED/RESOLUTION and skip the FSM entirely.
+                    claim_customer = str(c.get("customer_id") or "").strip()
+                    same_customer = not claim_customer or claim_customer == str(cid).strip()
+                    if c_oid and c_oid == clean_target_oid and same_customer:
                         matching_claim = c
                         break
 
@@ -120,7 +127,8 @@ class ChatFSM:
                 # Check if an active session exists in memory for this order
                 for sess_k, s in list(session_store.memory_store.items()):
                     s_oid = str(s.get("order_id") or "").strip().upper()
-                    if s_oid and s_oid == clean_target_oid and s.get("messages"):
+                    same_customer = str(s.get("customer_id") or "").strip() == str(cid).strip()
+                    if s_oid and s_oid == clean_target_oid and same_customer and s.get("messages"):
                         return s
 
         session_id = f"sess_{uuid.uuid4().hex[:12]}"
@@ -266,7 +274,7 @@ class ChatFSM:
                     "product_name": resolved_product,
                     "order_id": state.get("order_id") or "ORD-2026-100002",
                     "defect_description": state.get("defect_description") or user_text or "Customer requested live specialist handover.",
-                    "image_url": state.get("image_url") or "/seed/product_images/DEFAULT/front_1.jpg",
+                    "image_url": state.get("image_url"),
                     "fraud_score": 15,
                     "fraud_flags": ["Customer requested live human support handover"],
                     "status": "flagged",
@@ -383,7 +391,7 @@ class ChatFSM:
                         "product_name": resolved_product,
                         "order_id": oid,
                         "defect_description": user_text,
-                        "image_url": "/seed/product_images/DEFAULT/front_1.jpg",
+                        "image_url": None,
                         "fraud_score": 15,
                         "fraud_flags": [f"Defect reported: {tax.get('description', 'Physical defect')}"],
                         "status": "flagged",
@@ -452,9 +460,8 @@ class ChatFSM:
 
         final_url = image_url
         if image_bytes and not final_url:
-            import base64
-            encoded = base64.b64encode(image_bytes).decode('utf-8')
-            final_url = f"data:image/jpeg;base64,{encoded}"
+            from backend.services.evidence_storage import evidence_storage
+            final_url = evidence_storage.put('images', f'img_{uuid.uuid4().hex}.jpg', image_bytes, 'image/jpeg')
 
         state["image_url"] = final_url
         state["current_state"] = "VERIFYING"
@@ -590,7 +597,8 @@ class ChatFSM:
             "bot_message": bot_message,
             "fraud_results": fraud_results,
             "policy_results": policy_results,
-            "handover_brief": state.get("handover_brief")
+            "handover_brief": state.get("handover_brief"),
+            "messages": list(state.get('messages', []))
         }
 
 
@@ -720,7 +728,7 @@ class ChatFSM:
 
         frames_summary = eval_res.get("frames_summary", [])
         videos_summary = eval_res.get("videos_summary", [])
-        first_frame_url = "/seed/product_images/DEFAULT/front_1.jpg"
+        first_frame_url = None
         if frames_summary:
             first_frame_url = frames_summary[0].get("storage_path") or frames_summary[0].get("preview_url") or first_frame_url
 
@@ -776,9 +784,10 @@ class ChatFSM:
                 "height": v.get("height"),
                 "storage_path": v.get("storage_path"),
                 "preview_url": v.get("preview_url") or v.get("storage_path"),
+                "metadata": v.get('metadata', {}),
                 "status": "COMPLETED"
             })
-            matching_frames = [f for f in frames_summary if f.get("video_id") == v.get("video_id")]
+            matching_frames = [dict(f, claim_id=claim_rec['id']) for f in frames_summary if f.get("video_id") == v.get("video_id")]
             db_manager.save_claim_video_frames(v.get("video_id"), matching_frames)
 
         db_manager.save_video_verification(claim_rec["id"], eval_res)
@@ -799,7 +808,8 @@ class ChatFSM:
             "bot_message": bot_message,
             "fraud_results": eval_res,
             "policy_results": policy_results,
-            "handover_brief": state.get("handover_brief")
+            "handover_brief": state.get("handover_brief"),
+            "messages": list(state.get('messages', []))
         }
 
     @staticmethod

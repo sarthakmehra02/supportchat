@@ -1,20 +1,41 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
     Film, Video, CheckCircle2, AlertTriangle, ShieldCheck,
     ScanLine, Layers, Clock, Eye, Sparkles, Maximize2, AlertCircle
 } from 'lucide-react';
 
+function EvidenceFrameImage({ frame, ...props }) {
+    const id = frame.frame_id || frame.id;
+    const sources = [...new Set([
+        frame.preview_url,
+        id ? `/api/media/frames/${encodeURIComponent(id)}.jpg` : null,
+        frame.storage_url, frame.storage_path, frame.frame_url,
+    ].filter(Boolean))];
+    const [index, setIndex] = useState(0);
+    if (index >= sources.length) return <span className="text-xs text-slate p-2">Frame preview unavailable</span>;
+    return <img {...props} src={sources[index]} onError={() => setIndex(i => i + 1)} />;
+}
+
 export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku }) => {
     const videoEvidence = claim?.video_evidence || {};
     const videos = claim?.videos || videoEvidence.videos_summary || [];
-    const frames = claim?.video_frames || videoEvidence.frames_summary || [];
+    const frames = (claim?.video_frames || videoEvidence.frames_summary || []).map(frame => ({
+        ...frame, frame_id: frame.frame_id || frame.id, timestamp: frame.timestamp ?? frame.timestamp_seconds,
+    }));
     const prodIdentity = videoEvidence.product_identity || {};
     const aiRisk = videoEvidence.ai_content_risk || {};
+    const defectResult = aiRisk.vlm_defect_verified || 'UNKNOWN';
+    const assessments = aiRisk.llm_assessments || [];
+    const verifiedFrames = assessments.filter(result => result.defect_verified === 'YES');
+    const defectExplanation = (assessments.find(result => result.defect_verified === defectResult) || {}).reasoning;
     const temporal = videoEvidence.video_consistency || {};
     const confidence = videoEvidence.evidence_confidence || 'medium';
 
     const [activeVideoIdx, setActiveVideoIdx] = useState(0);
     const [selectedFrame, setSelectedFrame] = useState(null);
+    const [playbackFailed, setPlaybackFailed] = useState(false);
+    const [showAllFrames, setShowAllFrames] = useState(false);
 
     if (!videos || videos.length === 0) {
         return null;
@@ -22,6 +43,13 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
 
     const activeVideo = videos[activeVideoIdx] || videos[0];
     const activeVideoFrames = frames.filter(f => f.video_id === activeVideo?.video_id || f.video_id === activeVideo?.id);
+    const llmFrames = activeVideoFrames.filter(f => f.selected_for_llm || aiRisk.llm_frame_ids?.includes(f.frame_id));
+    const visibleFrames = showAllFrames || llmFrames.length === 0 ? activeVideoFrames : llmFrames;
+    const originalUrl = activeVideo?.storage_path || activeVideo?.storage_url || activeVideo?.preview_url || activeVideo?.video_url;
+    const localVideo = originalUrl?.match(/^\/api\/media\/videos\/([^/]+)$/);
+    const playbackUrl = localVideo ? `/api/media/playback/${encodeURIComponent(localVideo[1])}` : (activeVideo?.storage_url || originalUrl);
+    const aiEvaluated = aiRisk.evaluated === true && Number.isFinite(aiRisk.median_synthetic_score)
+        && (aiRisk.status === 'COMPLETED' || aiRisk.frame_breakdowns?.some(f => ['PASS', 'FAIL'].includes(f.sightengine_status)));
 
     return (
         <div className="ledger-card p-5 space-y-5 border-l-4 border-l-agent-blue animate-in fade-in">
@@ -65,7 +93,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         <button
                             key={vid.video_id || vid.id || idx}
                             type="button"
-                            onClick={() => setActiveVideoIdx(idx)}
+                            onClick={() => { setActiveVideoIdx(idx); setPlaybackFailed(false); }}
                             className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 border ${
                                 activeVideoIdx === idx
                                     ? 'bg-agent-blue text-white border-agent-blue shadow-sm'
@@ -95,9 +123,14 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                     </div>
 
                     <div className="rounded-md overflow-hidden bg-black/80 border border-slate-border flex items-center justify-center relative min-h-[160px]">
-                        {(activeVideo?.storage_path || activeVideo?.preview_url || activeVideo?.video_url) ? (
+                        {(activeVideo?.storage_url || activeVideo?.storage_path || activeVideo?.preview_url || activeVideo?.video_url) ? (
                             <video
-                                src={activeVideo.storage_path || activeVideo.preview_url || activeVideo.video_url}
+                                key={playbackUrl}
+                                src={playbackUrl}
+                                poster={activeVideoFrames[0]?.preview_url || activeVideoFrames[0]?.storage_path}
+                                preload="metadata"
+                                playsInline
+                                onError={() => setPlaybackFailed(true)}
                                 controls
                                 className="w-full max-h-52 object-contain"
                             />
@@ -110,6 +143,9 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         )}
                     </div>
 
+                    {playbackFailed && <p role="alert" className="text-xs text-claim-rust">Video preview unavailable. You can download the original evidence below.</p>}
+                    {originalUrl && <a href={originalUrl} download className="text-xs text-agent-blue underline">Download original video</a>}
+
                     <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate bg-paper p-2 rounded border border-slate-border">
                         <div>Size: <span className="text-ink">{((activeVideo?.file_size || 0) / (1024 * 1024)).toFixed(1)} MB</span></div>
                         <div>Duration: <span className="text-ink">{activeVideo?.duration}s (≤6s)</span></div>
@@ -121,10 +157,11 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                     <div className="text-xs font-medium text-ink flex items-center justify-between">
                         <span className="flex items-center gap-1.5">
                             <Layers className="w-3.5 h-3.5 text-verify-teal" />
-                            <span>Extracted 1 FPS Frame Evidence ({activeVideoFrames.length} frames)</span>
+                            <span>{llmFrames.length ? `LLM sample: ${llmFrames.length} of ${activeVideoFrames.length} extracted frames` : `Extracted frame evidence (${activeVideoFrames.length} frames)`}</span>
                         </span>
                         <span className="text-[10px] text-slate">Laplacian Sharpness & Lighting Filtered</span>
                     </div>
+                    {llmFrames.length > 0 && activeVideoFrames.length > llmFrames.length && <button type="button" onClick={() => setShowAllFrames(value => !value)} className="text-xs text-agent-blue underline">{showAllFrames ? 'Show only LLM sample' : 'Show all extracted frames'}</button>}
 
                     {activeVideoFrames.length === 0 ? (
                         <div className="text-xs text-slate text-center py-8 bg-paper rounded border border-slate-border border-dashed">
@@ -132,16 +169,16 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         </div>
                     ) : (
                         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-                            {activeVideoFrames.map((frm, fIdx) => (
+                            {visibleFrames.map((frm, fIdx) => (
                                 <div
                                     key={frm.frame_id || frm.id || fIdx}
                                     onClick={() => setSelectedFrame(frm)}
                                     className="bg-paper border border-slate-border hover:border-agent-blue rounded p-1.5 space-y-1.5 cursor-pointer transition-colors group"
                                 >
                                     <div className="relative rounded overflow-hidden bg-slate/10 aspect-square flex items-center justify-center">
-                                        {(frm.storage_path || frm.frame_url || frm.preview_url) ? (
-                                            <img
-                                                src={frm.storage_path || frm.frame_url || frm.preview_url}
+                                        {(frm.storage_url || frm.preview_url || frm.storage_path || frm.frame_url) ? (
+                                            <EvidenceFrameImage
+                                                frame={frm}
                                                 alt={`t=${frm.timestamp}s`}
                                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                             />
@@ -168,6 +205,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                                                 Identity Audit
                                             </span>
                                         )}
+                                        {(frm.selected_for_llm || aiRisk.llm_frame_ids?.includes(frm.frame_id)) && <span className="block text-[8px] px-1 rounded bg-blue-50 text-agent-blue text-center font-bold">LLM verified sample</span>}
                                         {frm.selected_for_ai && (
                                             <span className="block text-[8px] px-1 py-0.2 bg-purple-100 text-purple-800 rounded font-bold text-center">
                                                 GenAI Tested
@@ -182,7 +220,22 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
             </div>
 
             {/* Forensic Multi-Layer Assessment Breakdown (3 Cards) */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+                <div className="bg-paper border border-slate-border rounded-md p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-verify-teal" />
+                            Defect Verification
+                        </span>
+                        <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${defectResult === 'YES' ? 'bg-status-approved/15 text-status-approved' : 'bg-status-review/15 text-status-review'}`}>
+                            {defectResult === 'YES' ? 'VERIFIED' : defectResult === 'NO' ? 'NOT VERIFIED' : 'INCONCLUSIVE'}
+                        </span>
+                    </div>
+                    <p className="text-xs text-slate">NVIDIA vision checks whether the reported defect is visible in the sampled evidence.</p>
+                    <p className="text-xs font-mono text-ink">Frames confirming defect: {verifiedFrames.length} / {assessments.length || 'Not recorded'}</p>
+                    <p className="text-xs text-slate">{defectExplanation || 'No conclusive defect assessment is recorded for this evidence.'}</p>
+                    {assessments.some(result => result.defect_verified === 'UNKNOWN') && <p className="text-xs text-status-review">At least one sampled frame was inconclusive. Verification is separate from the manipulation result and final claim decision.</p>}
+                </div>
                 {/* 1. Product Identity Cross-Check */}
                 <div className="bg-paper border border-slate-border rounded-md p-3.5 space-y-2">
                     <div className="flex items-center justify-between">
@@ -238,30 +291,32 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                             <span>GenAI Artifact Detection</span>
                         </span>
                         <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${
-                            (aiRisk.median_synthetic_score || 0) < 30
+                            !aiEvaluated ? 'bg-status-review/15 text-status-review' : aiRisk.median_synthetic_score < 30
                                 ? 'bg-status-approved/15 text-status-approved'
                                 : (aiRisk.median_synthetic_score || 0) < 70
                                     ? 'bg-status-review/15 text-status-review'
                                     : 'bg-status-rejected/15 text-status-rejected'
                         }`}>
-                            {aiRisk.median_synthetic_score || 0}% Synthetic
+                            {aiEvaluated ? `${aiRisk.median_synthetic_score}% Synthetic` : 'Not evaluated / unavailable'}
                         </span>
                     </div>
 
                     <div className="text-xs text-slate space-y-1 font-mono">
                         <div className="flex justify-between">
-                            <span>VLM Manipulation:</span>
-                            <span className="text-ink">{aiRisk.vlm_manipulation || 'NO'}</span>
+                            <span>NVIDIA VLM manipulation:</span>
+                            <span className="text-ink">{aiRisk.vlm_manipulation || 'UNKNOWN'}</span>
                         </div>
                         <div className="flex justify-between">
-                            <span>High-AI Frames:</span>
-                            <span className="text-ink">{aiRisk.high_ai_frames_count || 0} (Corroborated)</span>
+                            <span>GenAI frames checked:</span>
+                            <span className="text-ink">{aiEvaluated ? 1 : 0} / 1</span>
                         </div>
                     </div>
 
                     <p className="text-[11px] text-slate leading-tight pt-1">
-                        Audited across multi-frame samples. False-positive protection active: no single-frame rejection.
+                        Three sampled frames are checked by the vision model when available. One sampled frame is checked for GenAI. No single-frame rejection.
                     </p>
+                    {!aiEvaluated && <p className="text-xs text-status-review">{aiRisk.error || 'No successful GenAI result is recorded for this evidence.'}</p>}
+                    {aiRisk.vlm_manipulation === 'UNKNOWN' && <p className="text-xs text-status-review">The vision model did not return a conclusive assessment. This is separate from the Sightengine GenAI score.</p>}
                 </div>
 
                 {/* 3. Temporal Consistency & Camera Motion */}
@@ -300,9 +355,9 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
             </div>
 
             {/* Frame Inspection Modal */}
-            {selectedFrame && (
-                <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-                    <div className="bg-paper border border-slate-border rounded-md max-w-lg w-full p-4 space-y-3">
+            {selectedFrame && createPortal(
+                <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4">
+                    <div role="dialog" aria-modal="true" aria-label="Frame detail" className="bg-paper border border-slate-border rounded-md max-w-lg w-full max-h-[90vh] overflow-y-auto p-4 space-y-3">
                         <div className="flex items-center justify-between">
                             <h4 className="text-sm font-semibold text-ink">
                                 Frame Detail — t={selectedFrame.timestamp}s
@@ -315,9 +370,10 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                             </button>
                         </div>
                         <div className="rounded overflow-hidden bg-black/20 max-h-72 flex items-center justify-center">
-                            {(selectedFrame.storage_path || selectedFrame.frame_url || selectedFrame.preview_url) ? (
-                                <img
-                                    src={selectedFrame.storage_path || selectedFrame.frame_url || selectedFrame.preview_url}
+                            {(selectedFrame.storage_url || selectedFrame.preview_url || selectedFrame.storage_path || selectedFrame.frame_url) ? (
+                                <EvidenceFrameImage
+                                    key={selectedFrame.frame_id}
+                                    frame={selectedFrame}
                                     alt="Frame detail"
                                     className="max-h-72 w-full object-contain"
                                 />
@@ -333,7 +389,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         </div>
                     </div>
                 </div>
-            )}
+            , document.body)}
         </div>
     );
 };

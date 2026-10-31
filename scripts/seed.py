@@ -388,13 +388,20 @@ def seed_orders(supabase: Client, user_map: Dict[str, str], sku_map: Dict[str, s
 
         order_id = o_res.data[0]["id"]
 
-        # Insert order item
-        item_res = supabase.table("order_items").upsert({
+        # Reuse the existing line ID: upsert without a primary key inserts a
+        # fresh row on every run, even when order_id/product_id are unchanged.
+        existing_items = supabase.table("order_items").select("id").eq("order_id", order_id).eq("product_id", prod_id).execute().data or []
+        if len(existing_items) > 1:
+            raise RuntimeError(f"Duplicate items for {order_num}; run scripts.deduplicate_order_items first")
+        item_payload = {
             "order_id": order_id,
             "product_id": prod_id,
             "quantity": quantity,
             "unit_price_inr": unit_price
-        }).execute()
+        }
+        if existing_items:
+            item_payload["id"] = existing_items[0]["id"]
+        item_res = supabase.table("order_items").upsert(item_payload).execute()
 
         return {"order_id": order_id, "order_item_id": item_res.data[0]["id"]}
 

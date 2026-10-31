@@ -74,7 +74,7 @@ class DefectTaxonomy:
                     "damage_code": code.value,
                     "requires_photo": True,
                     "confidence": "high",
-                    "description": f"Visual physical defect identified: {code.value}"
+                    "description": f"Reported physical defect category: {code.value} (evidence verification required)"
                 }
 
         # Check functional keywords

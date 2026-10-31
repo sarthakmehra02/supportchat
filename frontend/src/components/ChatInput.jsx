@@ -4,6 +4,8 @@ import { Send, Paperclip, Loader2 } from 'lucide-react';
 export const ChatInput = ({
     onSend,
     disabled,
+    isProcessing = disabled,
+    placeholder,
     showUploadOption,
     onTriggerUpload,
     onUploadVideos,
@@ -106,7 +108,7 @@ export const ChatInput = ({
                         }}
                         onKeyDown={handleKeyDown}
                         disabled={disabled}
-                        placeholder={disabled ? 'Processing request...' : 'Enter message or order details…'}
+                        placeholder={placeholder || (isProcessing ? 'Processing request...' : 'Enter message or order details…')}
                         className="w-full bg-paper border border-slate-border rounded-md px-3.5 py-2 text-sm text-ink placeholder-slate/50 focus:outline-none focus:border-verify-teal resize-none disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ minHeight: '38px', maxHeight: '120px' }}
                     />
@@ -118,7 +120,7 @@ export const ChatInput = ({
                     disabled={!input.trim() || disabled}
                     className="p-2 rounded-md bg-verify-teal hover:bg-verify-teal-hover text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0 cursor-pointer"
                 >
-                    {disabled
+                    {isProcessing
                         ? <Loader2 className="w-4 h-4 animate-spin" />
                         : <Send className="w-4 h-4" />
                     }

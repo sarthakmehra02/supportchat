@@ -114,7 +114,8 @@ function Analytics() {
                     </div>
                 </div>
                 <div className="ledger-card p-5 space-y-3">
-                    <h3 className="font-serif text-sm font-medium mb-2" style={{ color: T.ink }}>SLA Metrics</h3>
+                    <h3 className="font-serif text-sm font-medium mb-2" style={{ color: T.ink }}>SLA Metrics (Sample Data)</h3>
+                    <p className="text-xs" style={{ color: T.slate }}>Illustrative values. Live SLA measurement is not connected yet.</p>
                     {[
                         { label: 'Avg. Auto-Decision Latency', value: `${data.sla_metrics?.avg_auto_latency_seconds}s` },
                         { label: 'Avg. Agent Resolution Time', value: `${data.sla_metrics?.avg_agent_resolution_hours}h` },

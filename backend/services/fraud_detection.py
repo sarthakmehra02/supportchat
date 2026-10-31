@@ -9,6 +9,9 @@ Extends verification to multi-video evidence with:
 - Multi-video aggregation linked to claim record.
 """
 
+import os
+import random
+from backend.services.video_metadata import summarize_video_metadata
 from typing import Dict, Any, Optional, List, Tuple
 from backend.db.supabase_client import db_manager
 from backend.services.image_forensics import image_forensics
@@ -91,7 +94,8 @@ class DecisionMatrixEngine:
         defect_description: str = "",
         claimed_amount: float = 0.0,
         purchase_date = None,
-        claim_id: Optional[str] = None
+        claim_id: Optional[str] = None,
+        run_sightengine: bool = True
     ) -> Dict[str, Any]:
         flags: List[str] = []
         reason_codes: List[str] = []
@@ -221,7 +225,18 @@ class DecisionMatrixEngine:
             weighted_fraud_score += 15
 
         # ── LAYER 3: Sightengine AI Generation Detection ──
-        sightengine_res = sightengine_service.detect_ai_generation(image_bytes=image_bytes, image_url=image_url)
+        # Sightengine is an external paid/advisory check. Keep it enabled for
+        # real application claims, but allow evaluation harnesses to skip it.
+        if run_sightengine:
+            sightengine_res = sightengine_service.detect_ai_generation(image_bytes=image_bytes, image_url=image_url)
+        else:
+            sightengine_res = {
+                "success": False,
+                "status": "SKIPPED",
+                "error": "Sightengine skipped for this evaluation run",
+                "aiGenerated": 0.0,
+                "percentage": 0
+            }
         vlm_res["sightengine"] = sightengine_res
         se_pct = sightengine_res.get("percentage", 0)
 
@@ -333,7 +348,8 @@ class DecisionMatrixEngine:
         defect_description: str = "",
         claimed_amount: float = 0.0,
         purchase_date = None,
-        claim_id: Optional[str] = None
+        claim_id: Optional[str] = None,
+        run_sightengine: bool = True
     ) -> Dict[str, Any]:
         """
         Comprehensive Video Evidence Decision Matrix.
@@ -353,6 +369,11 @@ class DecisionMatrixEngine:
         weighted_fraud_score = 0
         processing_errors: List[str] = []
 
+        # Tests must never spend money on the external Sightengine API.
+        # Production remains enabled by the default run_sightengine=True.
+        if os.getenv("CLAIMS_TEST_MODE", "").strip().lower() in {"1", "true", "yes"}:
+            run_sightengine = False
+
         policies = db_manager.get_policies()
         auto_reject_min_score = int(policies.get("auto_reject_min_fraud_score", 75))
         auto_approve_max_score = int(policies.get("auto_approval_max_fraud_score", 30))
@@ -364,9 +385,11 @@ class DecisionMatrixEngine:
         if isinstance(effective_pdate, str):
             try:
                 from datetime import datetime
-                effective_pdate = datetime.strptime(effective_pdate, "%Y-%m-%d")
+                effective_pdate = datetime.fromisoformat(effective_pdate.replace('Z', '+00:00'))
             except Exception:
-                effective_pdate = None
+                # Pass the invalid supplied value to the policy engine so it
+                # fails closed instead of resetting the delivery date to today.
+                effective_pdate = purchase_date
 
         effective_defect = (defect_description or "").strip() or "Defect reported with video evidence"
 
@@ -457,6 +480,10 @@ class DecisionMatrixEngine:
         videos_data = agg_result.get("videos", [])
         identity_frames = agg_result.get("aggregated_identity_frames", [])
         ai_frames = agg_result.get("aggregated_ai_frames", [])
+        # Choose once per claim, then reuse this sample for all provider calls.
+        analysis_frames = random.sample(ai_frames, min(3, len(ai_frames)))
+        llm_frame_ids = {frm.frame_id for frm in analysis_frames}
+        sightengine_frame_id = random.choice(analysis_frames).frame_id if analysis_frames and run_sightengine else None
         flags.extend(agg_result.get("aggregated_flags", []))
 
         # Build video and frame summaries for persistence and agent portal
@@ -476,13 +503,12 @@ class DecisionMatrixEngine:
                 "height": val.get("height", 0),
                 "storage_path": v_storage,
                 "preview_url": v_preview,
+                "metadata": v.get('metadata', {}),
                 "status": "COMPLETED"
             })
             for frm in v.get("all_frames", []):
-                import base64
-                b64 = base64.b64encode(frm.frame_bytes).decode("utf-8") if frm.frame_bytes else ""
                 f_path = getattr(frm, "storage_path", "") or f"/api/media/frames/{frm.frame_id}.jpg"
-                f_preview = getattr(frm, "preview_url", "") or (f"data:image/jpeg;base64,{b64}" if b64 else f_path)
+                f_preview = f_path
                 frames_summary.append({
                     "frame_id": frm.frame_id,
                     "video_id": frm.video_id,
@@ -496,7 +522,8 @@ class DecisionMatrixEngine:
                     "frame_url": f_path,
                     "preview_url": f_preview,
                     "selected_for_identity": frm.selected_for_identity,
-                    "selected_for_ai": frm.selected_for_ai
+                    "selected_for_llm": frm.frame_id in llm_frame_ids,
+                    "selected_for_ai": frm.frame_id == sightengine_frame_id
                 })
 
         # Evidence confidence estimation
@@ -542,32 +569,33 @@ class DecisionMatrixEngine:
             weighted_fraud_score += 15
 
         # ── STEP 4: AI Generation Analysis (Layer 3 & Layer 2) across frames ──
-        # Evaluate up to 3 frames through Sightengine and VLM
+        # Verify the random sample with the VLM; send only ONE sampled frame
+        # to Sightengine. Never select a new frame on a provider failure.
         ai_frame_scores = []
         vlm_results = []
         ai_frame_evals = []
+        sightengine_error = None
 
-        network_offline = False
-        for frm in ai_frames[:3]:
-            # Sightengine
-            if network_offline:
-                se_res = {"success": False, "status": "UNKNOWN", "percentage": 0}
+        for frm in analysis_frames:
+            # Run the paid Sightengine check once on a representative frame.
+            # The VLM receives all representative frames independently.
+            if not run_sightengine or frm.frame_id != sightengine_frame_id:
+                se_res = {"success": False, "status": "SKIPPED", "percentage": 0}
             else:
                 se_res = sightengine_service.detect_ai_generation(image_bytes=frm.frame_bytes)
-                if not se_res.get("success") and ("getaddrinfo" in str(se_res.get("error", "")).lower() or "connection" in str(se_res.get("error", "")).lower() or "accounts failed" in str(se_res.get("error", "")).lower()):
-                    network_offline = True
-            se_score = se_res.get("percentage", 0) if se_res.get("success") else 0
-            ai_frame_scores.append(se_score)
+            se_score = se_res.get("percentage") if se_res.get("success") else None
+            if se_res.get("success") and se_score is not None:
+                ai_frame_scores.append(se_score)
+            elif frm.frame_id == sightengine_frame_id:
+                sightengine_error = se_res.get('error') or 'Sightengine returned no result'
 
-            # VLM Analysis on first representative frame
-            if not vlm_results:
-                vlm_res = vision_service.analyze_image(
-                    image_path_or_bytes=frm.frame_bytes,
-                    expected_product=expected_product,
-                    defect_description=defect_description,
-                    claim_id=claim_id
-                )
-                vlm_results.append(vlm_res)
+            vlm_res = vision_service.analyze_image(
+                image_path_or_bytes=frm.frame_bytes,
+                expected_product=expected_product,
+                defect_description=defect_description,
+                claim_id=claim_id
+            )
+            vlm_results.append(vlm_res)
 
             ai_frame_evals.append({
                 "frame_id": frm.frame_id,
@@ -576,14 +604,33 @@ class DecisionMatrixEngine:
                 "sightengine_status": se_res.get("status", "UNKNOWN")
             })
 
-        # Calculate corroborated AI score (median across frames)
-        median_ai_score = int(sorted(ai_frame_scores)[len(ai_frame_scores) // 2]) if ai_frame_scores else 0
-        primary_vlm = vlm_results[0] if vlm_results else {}
-        flags.extend(primary_vlm.get("flags", []))
+        print(f"[VideoSampling] LLM frames: {[f.frame_id for f in analysis_frames]}; Sightengine frame: {sightengine_frame_id}")
 
-        raw_vlm = primary_vlm.get("raw_decision", {})
-        call_b = raw_vlm.get("defect_verified", "UNKNOWN")
-        call_c = raw_vlm.get("manipulation_detected", "UNKNOWN")
+        # Calculate corroborated AI score (median across frames)
+        median_ai_score = int(sorted(ai_frame_scores)[len(ai_frame_scores) // 2]) if ai_frame_scores else None
+        primary_vlm = vlm_results[0] if vlm_results else {}
+
+        raw_vlm_results = [v.get("raw_decision", {}) for v in vlm_results]
+
+        def aggregate_closed_set(field: str) -> str:
+            values = [r.get(field, "UNKNOWN") for r in raw_vlm_results]
+            if not values:
+                return 'UNKNOWN'
+            if "YES" in values:
+                return "YES"
+            if "UNKNOWN" in values:
+                return "UNKNOWN"
+            return "NO"
+
+        call_b = aggregate_closed_set("defect_verified")
+        call_c = aggregate_closed_set("manipulation_detected")
+        raw_vlm = dict(primary_vlm.get("raw_decision", {}))
+        raw_vlm["defect_verified"] = call_b
+        raw_vlm["manipulation_detected"] = call_c
+        for result in vlm_results:
+            flags.extend(flag for flag in result.get('flags', [])
+                         if not (call_b == 'YES' and str(flag).startswith('Defect Unverified:')))
+        flags = list(dict.fromkeys(flags))
 
         if call_c == "YES":
             reason_codes.append("VLM_MANIPULATION_DETECTED")
@@ -606,13 +653,22 @@ class DecisionMatrixEngine:
         moderate_ai_frames_count = sum(1 for s in ai_frame_scores if 30 <= s < 70)
 
         ai_content_risk = {
+            "llm_frame_ids": [f.frame_id for f in analysis_frames],
+            "sightengine_frame_id": sightengine_frame_id,
             "evaluated": len(ai_frame_scores) > 0,
             "median_synthetic_score": median_ai_score,
             "high_ai_frames_count": high_ai_frames_count,
             "frame_breakdowns": ai_frame_evals,
             "vlm_manipulation": call_c,
+            "vlm_defect_verified": call_b,
+            "llm_assessments": [dict(v.get('raw_decision', {}), frame_id=f.frame_id) for f, v in zip(analysis_frames, vlm_results)],
+            "status": 'COMPLETED' if ai_frame_scores else ('FAILED' if sightengine_error else 'NOT_EVALUATED'),
+            "error": sightengine_error,
             "flags": []
         }
+        if not ai_frame_scores:
+            reason_codes.append('AI_DETECTION_UNKNOWN')
+            flags.append('AI generation check unavailable; specialist review required.')
 
         if high_ai_frames_count >= 2:
             # Corroborated across multiple frames
@@ -620,7 +676,7 @@ class DecisionMatrixEngine:
             ai_content_risk["flags"].append(f"Sightengine GenAI score corroborated high across {high_ai_frames_count} video frames (median: {median_ai_score}%)")
             flags.extend(ai_content_risk["flags"])
             weighted_fraud_score += 65
-        elif high_ai_frames_count == 1 or moderate_ai_frames_count >= 1 or (30 <= median_ai_score < 70):
+        elif high_ai_frames_count == 1 or moderate_ai_frames_count >= 1:
             # Single outlier frame or moderate confidence -> NEVER auto-reject, trigger human review
             reason_codes.append("MODERATE_AI_RISK")
             ai_content_risk["flags"].append(f"Advisory: Moderate AI generation signal (score {median_ai_score}%), requires specialist verification.")
@@ -790,7 +846,7 @@ class DecisionMatrixEngine:
                 "frames_summary": frames_summary
             },
             "processing_errors": errors or [],
-            "exif_data": {},
+            "exif_data": summarize_video_metadata(videos_summary),
             "vision_analysis": {
                 "confidence": confidence,
                 "flags": flags,
@@ -798,7 +854,9 @@ class DecisionMatrixEngine:
                 "product_match": product_id_res.get("match", True),
                 "sightengine": {
                     "success": ai_risk_res.get("evaluated", False),
-                    "percentage": ai_risk_res.get("median_synthetic_score", 0)
+                    "percentage": ai_risk_res.get("median_synthetic_score"),
+                    "status": ai_risk_res.get('status', 'NOT_EVALUATED'),
+                    "error": ai_risk_res.get('error')
                 }
             }
         }

@@ -1,30 +1,19 @@
 import { supabase } from './supabase';
+import { createAuthenticatedFetch } from './authenticatedFetch';
 
 const API_BASE = '/api';
 
-async function getAuthHeaders(extraHeaders = {}) {
-    const headers = { 'Content-Type': 'application/json', ...extraHeaders };
-    try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.access_token) {
-            headers['Authorization'] = `Bearer ${session.access_token}`;
-            return headers;
-        }
-    } catch (_) {}
-
-    const dev = localStorage.getItem('dev_auth_profile');
-    if (dev) {
+const authenticatedFetch = createAuthenticatedFetch({
+    auth: supabase.auth,
+    getDevToken: () => {
+        if (import.meta.env.VITE_ALLOW_DEV_AUTH !== 'true') return null;
         try {
-            const p = JSON.parse(dev);
-            headers['Authorization'] = `Bearer dev_token_${p.role || 'customer'}_${p.id || 'dev'}`;
-            return headers;
-        } catch (_) {}
-    }
-
-    // Default fallback token for dev mode
-    headers['Authorization'] = 'Bearer dev_token_admin_system';
-    return headers;
-}
+            const profile = JSON.parse(localStorage.getItem('dev_auth_profile'));
+            return profile ? `dev_token_${profile.role || 'customer'}_${profile.id || 'dev'}` : null;
+        } catch (_) { return null; }
+    },
+    onExpired: () => window.dispatchEvent(new Event('claims:auth-expired')),
+});
 
 export const api = {
     // ── Chat Endpoints ─────────────────────────────────────────────────────────
@@ -81,8 +70,8 @@ export const api = {
         return res.json();
     },
 
-    async getVideoStatus(taskId) {
-        const res = await fetch(`${API_BASE}/chat/video-status/${encodeURIComponent(taskId)}`);
+    async getVideoStatus(taskId, signal) {
+        const res = await fetch(`${API_BASE}/chat/video-status/${encodeURIComponent(taskId)}`, { signal });
         if (!res.ok) throw new Error('Failed to retrieve video verification status');
         return res.json();
     },
@@ -110,7 +99,11 @@ export const api = {
 
     async getChatHistory(sessionId) {
         const res = await fetch(`${API_BASE}/chat/history/${encodeURIComponent(sessionId)}`);
-        if (!res.ok) throw new Error('Failed to retrieve chat history');
+        if (!res.ok) {
+            const error = new Error(res.status === 404 ? 'This chat session has expired. Please start a new inquiry.' : 'Failed to retrieve chat history');
+            error.status = res.status;
+            throw error;
+        }
         return res.json();
     },
 
@@ -141,39 +134,53 @@ export const api = {
 
     // ── Orders & Customer Endpoints ───────────────────────────────────────────
     async getCustomerOrders() {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/orders`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/orders`, {});
         if (!res.ok) throw new Error('Failed to fetch orders');
         return res.json();
     },
 
     async getOrderDetail(orderId) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/orders/${encodeURIComponent(orderId)}`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/orders/${encodeURIComponent(orderId)}`, {});
         if (!res.ok) throw new Error('Failed to fetch order details');
         return res.json();
     },
 
     // ── Claims & Agent Endpoints ───────────────────────────────────────────────
     async getClaims(status = 'flagged') {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/agent/claims?status=${encodeURIComponent(status)}`, { headers });
-        if (!res.ok) throw new Error('Failed to fetch claims queue');
+        const res = await authenticatedFetch(`${API_BASE}/agent/claims?status=${encodeURIComponent(status)}`, {});
+        if (!res.ok) {
+            const error = new Error('Claims service is unavailable. Retrying shortly.');
+            error.status = res.status;
+            throw error;
+        }
         return res.json();
     },
 
+    async getCustomerClaims() {
+        const res = await authenticatedFetch(`${API_BASE}/claims`, {});
+        if (!res.ok) throw new Error('Failed to fetch your claims');
+        return res.json();
+    },
+
+    async getCustomerClaim(claimId) {
+        const res = await authenticatedFetch(`${API_BASE}/claims/${encodeURIComponent(claimId)}`, {});
+        if (!res.ok) throw new Error('Failed to fetch your claim');
+        return { claim: await res.json() };
+    },
+
     async getClaimContext(claimId) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/agent/claims/${claimId}/context`, { headers });
-        if (!res.ok) throw new Error('Failed to fetch claim transcript context');
+        const res = await authenticatedFetch(`${API_BASE}/agent/claims/${claimId}/context`, {});
+        if (!res.ok) {
+            const error = new Error(res.status === 404 ? 'This claim no longer exists.' : 'Unable to load claim context. Retrying shortly.');
+            error.status = res.status;
+            throw error;
+        }
         return res.json();
     },
 
     async resolveClaim(claimId, action, agentId = 'ag_101', agentNotes = '') {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/agent/claims/${claimId}/resolve`, {
+        const res = await authenticatedFetch(`${API_BASE}/agent/claims/${claimId}/resolve`, {
             method: 'POST',
-            headers,
             body: JSON.stringify({ action, agent_id: agentId, agent_notes: agentNotes })
         });
         if (!res.ok) throw new Error('Failed to resolve claim');
@@ -181,10 +188,8 @@ export const api = {
     },
 
     async lockClaim(claimId, agentId = 'ag_101', agentName = 'Specialist') {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/agent/claims/${claimId}/lock`, {
+        const res = await authenticatedFetch(`${API_BASE}/agent/claims/${claimId}/lock`, {
             method: 'POST',
-            headers,
             body: JSON.stringify({ agent_id: agentId, agent_name: agentName })
         });
         if (res.status === 409) {
@@ -198,10 +203,8 @@ export const api = {
     },
 
     async unlockClaim(claimId, agentId = 'ag_101') {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/agent/claims/${claimId}/unlock`, {
+        const res = await authenticatedFetch(`${API_BASE}/agent/claims/${claimId}/unlock`, {
             method: 'POST',
-            headers,
             body: JSON.stringify({ agent_id: agentId })
         });
         if (!res.ok) throw new Error('Failed to release claim lock');
@@ -210,10 +213,8 @@ export const api = {
 
 
     async resetClaimsQueue() {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/agent/reset-queue`, {
+        const res = await authenticatedFetch(`${API_BASE}/agent/reset-queue`, {
             method: 'POST',
-            headers
         });
         if (!res.ok) throw new Error('Failed to reset claims queue');
         return res.json();
@@ -233,24 +234,20 @@ export const api = {
 
     // ── Admin Endpoints ────────────────────────────────────────────────────────
     async adminGetAnalytics() {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/analytics`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/admin/analytics`, {});
         if (!res.ok) throw new Error('Failed to fetch analytics');
         return res.json();
     },
 
     async adminGetAgents() {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/agents`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/admin/agents`, {});
         if (!res.ok) throw new Error('Failed to fetch agents');
         return res.json();
     },
 
     async adminInviteAgent(email, full_name = '', role = 'agent', redirect_to = `${window.location.origin}/accept-invite`) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/agents/invite`, {
+        const res = await authenticatedFetch(`${API_BASE}/admin/agents/invite`, {
             method: 'POST',
-            headers,
             body: JSON.stringify({ email, full_name, role, redirect_to })
         });
         if (!res.ok) throw new Error('Failed to invite/convert staff member');
@@ -258,20 +255,16 @@ export const api = {
     },
 
     async adminDeleteAgent(agentId) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/agents/${encodeURIComponent(agentId)}`, {
+        const res = await authenticatedFetch(`${API_BASE}/admin/agents/${encodeURIComponent(agentId)}`, {
             method: 'DELETE',
-            headers
         });
         if (!res.ok) throw new Error('Failed to delete staff member');
         return res.json();
     },
 
     async adminToggleAgent(agentId, is_active) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/agents/${agentId}/status`, {
+        const res = await authenticatedFetch(`${API_BASE}/admin/agents/${agentId}/status`, {
             method: 'PATCH',
-            headers,
             body: JSON.stringify({ is_active })
         });
         if (!res.ok) throw new Error('Failed to update agent status');
@@ -279,10 +272,8 @@ export const api = {
     },
 
     async adminUpdateAgentRole(agentId, role) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/agents/${encodeURIComponent(agentId)}/role`, {
+        const res = await authenticatedFetch(`${API_BASE}/admin/agents/${encodeURIComponent(agentId)}/role`, {
             method: 'PATCH',
-            headers,
             body: JSON.stringify({ role })
         });
         if (!res.ok) {
@@ -293,17 +284,14 @@ export const api = {
     },
 
     async adminGetPolicies() {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/policies`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/admin/policies`, {});
         if (!res.ok) throw new Error('Failed to fetch policies');
         return res.json();
     },
 
     async adminUpdatePolicy(key, value, description = '') {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/policies/${encodeURIComponent(key)}`, {
+        const res = await authenticatedFetch(`${API_BASE}/admin/policies/${encodeURIComponent(key)}`, {
             method: 'PUT',
-            headers,
             body: JSON.stringify({ key, value, description })
         });
         if (!res.ok) throw new Error('Failed to update policy');
@@ -311,17 +299,14 @@ export const api = {
     },
 
     async adminGetProducts() {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/products`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/admin/products`, {});
         if (!res.ok) throw new Error('Failed to fetch products');
         return res.json();
     },
 
     async adminCreateProduct(product) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/products`, {
+        const res = await authenticatedFetch(`${API_BASE}/admin/products`, {
             method: 'POST',
-            headers,
             body: JSON.stringify(product)
         });
         if (!res.ok) throw new Error('Failed to create product');
@@ -329,15 +314,13 @@ export const api = {
     },
 
     async adminGetAuditLogs(limit = 100) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/audit-logs?limit=${limit}`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/admin/audit-logs?limit=${limit}`, {});
         if (!res.ok) throw new Error('Failed to fetch audit logs');
         return res.json();
     },
 
     async adminGetAILogs(limit = 100) {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/ai-call-logs?limit=${limit}`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/admin/ai-call-logs?limit=${limit}`, {});
         if (!res.ok) throw new Error('Failed to fetch AI call logs');
         return res.json();
     },
@@ -359,8 +342,7 @@ export const api = {
     },
 
     async adminGetAgentRatings() {
-        const headers = await getAuthHeaders();
-        const res = await fetch(`${API_BASE}/admin/agent-ratings`, { headers });
+        const res = await authenticatedFetch(`${API_BASE}/admin/agent-ratings`, {});
         if (!res.ok) throw new Error('Failed to fetch agent ratings');
         return res.json();
     },

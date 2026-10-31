@@ -1,6 +1,8 @@
 import re
 import uuid
 import datetime
+import os
+import shutil
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 from typing import Optional, Dict, Any
 from backend.models.session import (
@@ -14,6 +16,7 @@ from backend.services.redis_service import session_store
 from backend.services.chat_fsm import chat_fsm
 from backend.services.llm_service import llm_service
 from backend.db.supabase_client import db_manager
+from backend.services.evidence_storage import evidence_storage
 from backend.services.video_processing import (
     video_service,
     MAX_VIDEOS_PER_CLAIM,
@@ -81,7 +84,7 @@ def send_message(payload: SendMessageRequest):
         metadata=res.get("metadata", {})
     )
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB (supports 18MB+)
+MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 
 @router.post("/upload-image")
 async def upload_image(
@@ -103,7 +106,7 @@ async def upload_image(
     if file:
         image_bytes = await file.read()
         # 1. Enforce 8 MB maximum size limit
-        if len(image_bytes) > MAX_UPLOAD_BYTES:
+        if len(image_bytes) > MAX_IMAGE_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=413,
                 detail=f"File too large. Maximum upload size is 8MB (received {len(image_bytes) / (1024 * 1024):.2f}MB)."
@@ -118,11 +121,11 @@ async def upload_image(
                 detail="Security Error: File failed magic-byte header validation. Only authentic JPEG, PNG, or WebP images are permitted."
             )
 
-        if not final_image_url:
-            import base64
-            encoded = base64.b64encode(image_bytes).decode('utf-8')
-            mime = detected_mime if detected_mime != "UNKNOWN" else (file.content_type or 'image/jpeg')
-            final_image_url = f"data:{mime};base64,{encoded}"
+        extension = {'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp'}[detected_mime]
+        try:
+            final_image_url = evidence_storage.put('images', f'img_{uuid.uuid4().hex}{extension}', image_bytes, detected_mime)
+        except Exception:
+            raise HTTPException(status_code=503, detail='Cloud image storage unavailable. Please retry; no local file was saved.')
 
     if not final_image_url:
         raise HTTPException(status_code=400, detail="Defect image evidence is required.")
@@ -206,6 +209,12 @@ def upload_video(
         val_res, temp_path = video_service.validate_video_file(file_bytes, f.filename)
         if not val_res.is_valid:
             raise HTTPException(status_code=400, detail=val_res.error)
+
+        # Validation creates an isolated FFmpeg temp directory. The actual
+        # processing path re-validates the bytes, so do not leak this probe
+        # directory while the upload waits for background processing.
+        if temp_path:
+            shutil.rmtree(os.path.dirname(temp_path), ignore_errors=True)
 
         total_duration += val_res.duration
         video_payloads.append((file_bytes, val_res.filename))
@@ -316,7 +325,7 @@ def escalate_to_human(payload: HandoverRequest):
             "product_name": resolved_prod,
             "order_id": state.get("order_id") or "ORD-2026-100002",
             "defect_description": state.get("defect_description", payload.reason or "Escalated to specialist"),
-            "image_url": state.get("image_url") or "/seed/product_images/DEFAULT/front_1.jpg",
+            "image_url": state.get("image_url"),
             "fraud_score": 15,
             "fraud_flags": [payload.reason or "Customer requested live specialist handover"],
             "status": "flagged",

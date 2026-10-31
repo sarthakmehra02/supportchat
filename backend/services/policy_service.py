@@ -79,6 +79,17 @@ class PolicyEngine:
 
         # Check 1: Refund Window Check
         now_utc = datetime.now(timezone.utc)
+        if isinstance(purchase_date, str):
+            try:
+                purchase_date = datetime.fromisoformat(purchase_date.replace('Z', '+00:00'))
+            except ValueError:
+                # Invalid supplied dates must not silently become today's date.
+                results['within_refund_window'] = False
+                results['days_since_purchase'] = None
+                results['max_allowed_days'] = max_days
+                results['valid_defect'] = False
+                results['all_passed'] = False
+                return results
         if not purchase_date:
             purchase_date = now_utc
         elif purchase_date.tzinfo is None:

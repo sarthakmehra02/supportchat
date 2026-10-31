@@ -42,30 +42,35 @@ from starlette.responses import JSONResponse
 _IP_REQUEST_LOG: Dict[str, List[float]] = {}
 RATE_LIMIT_WINDOW_SECONDS = 60
 MAX_REQUESTS_PER_WINDOW = 120
+MAX_READ_REQUESTS_PER_WINDOW = 600
 
 @app.middleware("http")
 async def rate_limiting_middleware(request: Request, call_next):
     # Exempt non-API and static routes
-    if not request.url.path.startswith("/api"):
+    if not request.url.path.startswith("/api") or request.url.path.startswith("/api/media/"):
         return await call_next(request)
 
     client_ip = request.client.host if request.client else "127.0.0.1"
+    # UI polling must not consume the separate budget for uploads/messages.
+    is_read = request.method in {"GET", "HEAD"}
+    limit = MAX_READ_REQUESTS_PER_WINDOW if is_read else MAX_REQUESTS_PER_WINDOW
+    rate_key = (client_ip, "read" if is_read else "write")
     now = time.time()
 
     # Clean old requests
     window_start = now - RATE_LIMIT_WINDOW_SECONDS
-    history = _IP_REQUEST_LOG.get(client_ip, [])
+    history = _IP_REQUEST_LOG.get(rate_key, [])
     history = [ts for ts in history if ts > window_start]
 
-    if len(history) >= MAX_REQUESTS_PER_WINDOW:
+    if len(history) >= limit:
         return JSONResponse(
             status_code=429,
-            content={"detail": "Rate limit exceeded. Maximum 120 requests per minute allowed."},
+            content={"detail": f"Rate limit exceeded. Maximum {limit} requests per minute allowed."},
             headers={"Retry-After": "60"}
         )
 
     history.append(now)
-    _IP_REQUEST_LOG[client_ip] = history
+    _IP_REQUEST_LOG[rate_key] = history
 
     response = await call_next(request)
     return response
@@ -85,16 +90,50 @@ app.include_router(agent.router)
 
 # ── Static Evidence Media and Product Seed Directories ─────────────────────────
 from fastapi.staticfiles import StaticFiles
-
-uploads_evidence_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads", "evidence"))
-os.makedirs(os.path.join(uploads_evidence_dir, "videos"), exist_ok=True)
-os.makedirs(os.path.join(uploads_evidence_dir, "frames"), exist_ok=True)
+from fastapi import HTTPException
+from fastapi.responses import RedirectResponse, Response
+from pathlib import Path
+from backend.services.evidence_storage import evidence_storage
 
 seed_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "seed"))
+
+@app.get('/seed/product_images/DEFAULT/front_1.jpg', include_in_schema=False)
+def legacy_missing_evidence_image():
+    # Older claims stored this nonexistent filename instead of a null image URL.
+    # Keep them readable without presenting a catalog photo as customer evidence.
+    return Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="240" viewBox="0 0 640 240">'
+        '<rect width="640" height="240" fill="#F7F5F0"/>'
+        '<text x="320" y="124" text-anchor="middle" font-family="sans-serif" font-size="18" fill="#5B6563">'
+        'No evidence image uploaded</text></svg>',
+        media_type='image/svg+xml',
+    )
+
 if os.path.exists(seed_dir):
     app.mount("/seed", StaticFiles(directory=seed_dir), name="seed")
 
-app.mount("/api/media", StaticFiles(directory=uploads_evidence_dir), name="media")
+@app.get('/api/media/playback/{filename}')
+def video_playback(filename: str):
+    if filename != Path(filename).name or Path(filename).suffix.lower() not in {'.mp4', '.mov'}:
+        raise HTTPException(status_code=404, detail='Video evidence not found')
+    try:
+        url = evidence_storage.playback_url(filename)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail='Video evidence not found')
+    except Exception:
+        raise HTTPException(status_code=503, detail='Video preview could not be prepared. Download the original evidence instead.')
+    return RedirectResponse(url, status_code=307)
+
+@app.get('/api/media/{kind}/{filename}')
+def evidence_media(kind: str, filename: str):
+    if kind not in {'videos', 'frames', 'images'}:
+        raise HTTPException(status_code=404, detail='Evidence not found')
+    try:
+        return RedirectResponse(evidence_storage.signed_url(kind, filename), status_code=307)
+    except ValueError:
+        raise HTTPException(status_code=404, detail='Evidence not found')
+    except Exception:
+        raise HTTPException(status_code=503, detail='Cloud evidence storage is unavailable')
 
 @app.get("/")
 def root():

@@ -1,7 +1,17 @@
 import React from 'react';
 import { ShieldAlert, ShieldCheck, Camera, ScanLine, AlertCircle } from 'lucide-react';
 
-export const FraudBadge = ({ score = 0, vision = {}, exif = {}, flags = [] }) => {
+export const FraudBadge = ({ score = 0, vision = {}, exif = {}, flags = [], videoEvidence = null }) => {
+    const isVideo = Boolean(videoEvidence || vision.video_verified);
+    const frames = videoEvidence?.frames_summary || [];
+    const risk = videoEvidence?.ai_content_risk || {};
+    const metadataSources = exif.Videos?.length ? exif.Videos : [exif];
+    const successfulVideoAI = risk.evaluated === true && Number.isFinite(risk.median_synthetic_score)
+        && (risk.status === 'COMPLETED' || risk.frame_breakdowns?.some(f => ['PASS', 'FAIL'].includes(f.sightengine_status)));
+    const average = (key) => {
+        const values = frames.map(f => f[key]).filter(v => typeof v === 'number' && Number.isFinite(v));
+        return values.length ? (values.reduce((a, b) => a + b, 0) / values.length).toFixed(1) : 'Not recorded';
+    };
     let riskLevel = 'LOW';
     let scoreStyles = 'bg-status-approved/10 text-status-approved border-status-approved/25';
     let barColor = 'bg-status-approved';
@@ -46,7 +56,29 @@ export const FraudBadge = ({ score = 0, vision = {}, exif = {}, flags = [] }) =>
             </div>
 
             {/* Analysis Layers Grid */}
-            <div className="grid grid-cols-2 gap-3">
+            {isVideo ? (
+                <div className="bg-paper border border-slate-border p-3 rounded-md space-y-2 text-xs">
+                    <div className="font-medium text-ink">Video evidence assessment</div>
+                    <p className="text-slate">Camera metadata comes from the original upload. Missing camera or GPS metadata is not treated as evidence of fraud for video.</p>
+                    <dl className="grid grid-cols-2 gap-2 font-mono">
+                        <div><dt>Frames extracted</dt><dd>{frames.length}</dd></div>
+                        <div><dt>Average sharpness</dt><dd>{average('blur_score')}</dd></div>
+                        <div><dt>Average brightness</dt><dd>{average('brightness')}</dd></div>
+                        <div><dt>Evidence confidence</dt><dd>{videoEvidence?.evidence_confidence || vision.confidence || 'Unknown'}</dd></div>
+                        <div><dt>Defect verification</dt><dd>{risk.vlm_defect_verified || 'Not recorded'}</dd></div>
+                        <div><dt>Manipulation check</dt><dd>{risk.vlm_manipulation || 'UNKNOWN'}</dd></div>
+                    </dl>
+                    {metadataSources.map((metadata, index) => (
+                        <div key={metadata.video_id || index} className="border-t border-slate-border pt-2 space-y-1">
+                            <div className="font-medium text-ink">Original video metadata{metadataSources.length > 1 ? ` — ${index + 1}` : ''}</div>
+                            <div className="break-words">Device: {[metadata.Make, metadata.Model].filter(Boolean).join(' ') || 'Not recorded'}</div>
+                            <div className="break-words">Recorded: {metadata.DateTime || 'Not recorded'}</div>
+                            <div>GPS: {metadata.HasGPS ? 'Present in original metadata' : 'Not recorded'}</div>
+                            {metadata.Status && <div className="text-slate">Metadata status: {metadata.Status}</div>}
+                        </div>
+                    ))}
+                </div>
+            ) : <div className="grid grid-cols-2 gap-3">
                 {/* Layer 1 - EXIF */}
                 <div className="bg-paper border border-slate-border p-3 rounded-md space-y-1">
                     <div className="flex items-center gap-1.5 text-slate text-xs font-medium">
@@ -73,10 +105,29 @@ export const FraudBadge = ({ score = 0, vision = {}, exif = {}, flags = [] }) =>
                         <div>BG: <span className="text-ink">{vision?.background_score !== undefined ? `${vision.background_score}` : 'N/A'}</span></div>
                     </div>
                 </div>
-            </div>
+            </div>}
+
+            {metadataSources.some(metadata => Object.keys(metadata.RawTags || {}).length > 0) && (
+                <details className="bg-paper border border-slate-border p-3 rounded-md text-xs">
+                    <summary className="cursor-pointer font-medium text-ink">View retained {isVideo ? 'video metadata' : 'EXIF tags'}</summary>
+                    {metadataSources.map((metadata, index) => (
+                        <div key={metadata.video_id || index} className="mt-2">
+                            {metadata.filename && <div className="font-medium break-all">{metadata.filename}</div>}
+                            <dl className="space-y-1 mt-1">
+                                {Object.entries(metadata.RawTags || {}).map(([key, value]) => (
+                                    <div key={key} className="grid grid-cols-2 gap-2 font-mono">
+                                        <dt className="text-slate break-all">{key}</dt>
+                                        <dd className="text-ink break-all">{String(value)}</dd>
+                                    </div>
+                                ))}
+                            </dl>
+                        </div>
+                    ))}
+                </details>
+            )}
 
             {/* Layer 3 - AI Generation Detection */}
-            {vision?.sightengine && vision.sightengine.success && (
+            {vision?.sightengine && vision.sightengine.success && (!isVideo || successfulVideoAI) && (
                 <div className="bg-paper border border-slate-border p-3 rounded-md space-y-2">
                     <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5 text-xs font-medium text-ink">

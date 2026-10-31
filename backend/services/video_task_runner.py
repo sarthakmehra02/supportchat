@@ -14,6 +14,7 @@ import datetime
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional, Tuple
 from threading import Lock
+from backend.serialization import json_safe
 
 TASK_REGISTRY: Dict[str, Dict[str, Any]] = {}
 SESSION_TASK_MAP: Dict[str, str] = {}
@@ -76,7 +77,7 @@ class VideoTaskRunner:
                 t["progress"] = progress
                 t["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 if result is not None:
-                    t["result"] = result
+                    t["result"] = json_safe(result)
                 if error is not None:
                     t["error"] = error
 
@@ -149,14 +150,14 @@ class VideoTaskRunner:
     @staticmethod
     def get_task_status(task_id: str) -> Optional[Dict[str, Any]]:
         with _LOCK:
-            return TASK_REGISTRY.get(task_id)
+            return json_safe(TASK_REGISTRY.get(task_id))
 
     @staticmethod
     def get_session_task(session_id: str) -> Optional[Dict[str, Any]]:
         with _LOCK:
             tid = SESSION_TASK_MAP.get(session_id)
             if tid:
-                return TASK_REGISTRY.get(tid)
+                return json_safe(TASK_REGISTRY.get(tid))
             return None
 
 video_task_runner = VideoTaskRunner()

@@ -19,11 +19,11 @@ export const ClaimCard = ({ claim, isSelected, onClick }) => {
                 <div className="absolute left-0 top-2 bottom-2 w-1 rounded-r bg-agent-blue" />
             )}
 
-            <div className="flex items-start justify-between mb-1.5 pl-1.5">
-                <span className="text-xs font-mono text-slate">
-                    #{claim.id.slice(0, 8)}
+            <div className="flex flex-col gap-2 mb-1.5 pl-1.5 min-w-0">
+                <span className="text-xs font-mono text-slate break-all" title={claim.id}>
+                    #{claim.id}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                     {(claim.video_evidence || (claim.videos && claim.videos.length > 0)) && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-mono text-verify-teal bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200" title="Includes multi-video evidence frames">
                             📹 Video
@@ -45,7 +45,7 @@ export const ClaimCard = ({ claim, isSelected, onClick }) => {
 
             <div className="flex items-center gap-1.5 text-xs text-slate mb-2.5 pl-1.5">
                 <ShoppingBag className="w-3 h-3 text-slate/70 shrink-0" />
-                <span className="font-mono text-[11px] truncate">{claim.order_id}</span>
+                <span className="font-mono text-[11px] min-w-0 break-all" title={claim.order_id}>{claim.order_id}</span>
             </div>
 
             <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-border pl-1.5">

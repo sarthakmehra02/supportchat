@@ -2,6 +2,7 @@ import json
 import urllib.request
 from typing import Dict, Any, Optional
 from backend.config import settings
+from backend.serialization import json_safe
 
 class SessionStateStore:
     """
@@ -35,6 +36,7 @@ class SessionStateStore:
         return self.memory_store.get(session_id)
 
     def set_session(self, session_id: str, state_dict: Dict[str, Any], ttl_seconds: int = 86400):
+        state_dict = json_safe(state_dict)
         self.memory_store[session_id] = state_dict
 
         if self.use_upstash:

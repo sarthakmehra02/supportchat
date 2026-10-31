@@ -99,7 +99,11 @@ export const FloatingChatWidget = ({
                     if (history.current_state) setCurrentState(history.current_state);
                 }
             } catch (err) {
-                // Background polling notice
+                if (err.status === 404) {
+                    clearInterval(interval);
+                    setSessionId(null);
+                    setMessages(prev => [...prev, { sender: 'bot', text: 'This chat session has expired. Reopen support to start a new inquiry. Your claim history is preserved.', timestamp: new Date().toISOString() }]);
+                }
             }
         }, 2500);
 
