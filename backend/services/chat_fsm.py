@@ -667,8 +667,21 @@ class ChatFSM:
         next_state = "RESOLUTION"
 
         if fraud_status == "auto_approved":
-            resolution_text = "Claim auto-approved after all required evidence and policy checks passed. No payment has been issued."
-            bot_message = "Your claim passed the automatic approval checks. Refund processing is not connected yet, so no payment has been issued."
+            if "WRONG_PRODUCT_REPORTED" in eval_res.get("reason_codes", []):
+                resolution_text = (
+                    "Wrong-product claim auto-approved after the uploaded video corroborated "
+                    "the reported product mismatch. A delivery partner will be arranged to "
+                    "collect the incorrect item. No payment has been issued."
+                )
+                bot_message = (
+                    "Your wrong-product claim has been approved because the video confirms "
+                    "that the item shown is different from the item in your order. A delivery "
+                    "partner will be sent to collect the incorrect product. Payment processing "
+                    "is not connected yet, so no payment has been issued."
+                )
+            else:
+                resolution_text = "Claim auto-approved after all required evidence and policy checks passed. No payment has been issued."
+                bot_message = "Your claim passed the automatic approval checks. Refund processing is not connected yet, so no payment has been issued."
             next_state = "RESOLUTION"
         elif fraud_status == "auto_rejected":
             reason_codes = eval_res.get("reason_codes", [])

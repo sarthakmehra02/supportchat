@@ -11,7 +11,8 @@ import { VideoEvidenceSection } from '../components/VideoEvidenceSection';
 import { Header } from '../components/common/Header';
 import {
     ShieldCheck, AlertTriangle, CheckCircle2, XCircle, RefreshCw,
-    User, Mail, ShoppingBag, FileText, Check, X, Send, Lock, Unlock
+    User, Mail, ShoppingBag, FileText, Check, X, Send, Lock, Unlock,
+    ChevronLeft, ChevronRight
 } from 'lucide-react';
 
 export const AgentPortal = () => {
@@ -30,6 +31,7 @@ export const AgentPortal = () => {
     const [isResolving, setIsResolving] = useState(false);
     const [isSendingMsg, setIsSendingMsg] = useState(false);
     const [connectionError, setConnectionError] = useState('');
+    const [isQueueCollapsed, setIsQueueCollapsed] = useState(false);
 
     // Dynamic Specialist Identity (Defaults to logged in profile or selectable for testing)
     const [activeAgentId, setActiveAgentId] = useState(profile?.id || 'ag_101');
@@ -254,13 +256,35 @@ export const AgentPortal = () => {
 
             <div className="flex-1 flex overflow-hidden">
                 {/* ── Left Sidebar — Claims Queue ── */}
-                <aside className="w-80 bg-surface flex flex-col shrink-0 border-r border-slate-border">
+                <aside className={`${isQueueCollapsed ? 'w-12' : 'w-80'} bg-surface flex flex-col shrink-0 border-r border-slate-border transition-[width] duration-200 overflow-hidden`}>
+                    {isQueueCollapsed ? (
+                        <div className="flex justify-center pt-4">
+                            <button
+                                type="button"
+                                onClick={() => setIsQueueCollapsed(false)}
+                                className="p-2 rounded text-slate hover:text-ink hover:bg-slate-hover transition-colors"
+                                title="Expand verification queue"
+                                aria-label="Expand verification queue"
+                            >
+                                <ChevronRight className="w-4 h-4" />
+                            </button>
+                        </div>
+                    ) : <>
                     {/* Queue Filter Bar */}
                     <div className="p-4 border-b border-slate-border space-y-3">
                         {connectionError && <p role="status" className="text-xs text-status-review">{connectionError}</p>}
                         <div className="flex items-center justify-between">
                             <span className="text-xs font-medium text-ink">Verification Queue</span>
                             <div className="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsQueueCollapsed(true)}
+                                    className="p-1 rounded text-slate hover:text-ink hover:bg-slate-hover transition-colors"
+                                    title="Collapse verification queue"
+                                    aria-label="Collapse verification queue"
+                                >
+                                    <ChevronLeft className="w-3.5 h-3.5" />
+                                </button>
                                 <button
                                     onClick={() => fetchClaims(filterStatus)}
                                     className="p-1 rounded text-slate hover:text-ink hover:bg-slate-hover transition-colors"
@@ -307,6 +331,7 @@ export const AgentPortal = () => {
                             ))
                         )}
                     </div>
+                    </>}
                 </aside>
 
                 {/* ── Main Detail Panel ── */}

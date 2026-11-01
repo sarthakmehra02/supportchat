@@ -21,6 +21,38 @@ from backend.services.catalog_images import catalog_image_bytes
 SEED_IMG_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "seed", "product_images"))
 
 class ProductIdentityService:
+    _CATEGORY_TERMS = {
+        "Electronics": (
+            "headphone", "headset", "earphone", "earbud", "speaker", "smartwatch",
+            "watch", "monitor", "keyboard", "mouse", "kindle", "laptop", "computer",
+            "phone", "mobile", "tablet", "camera", "charger", "router"
+        ),
+        "Health & Fitness": (
+            "whey", "protein powder", "supplement", "nutrition", "exercise mat",
+            "yoga mat", "fitness", "thermos", "flask", "water bottle"
+        ),
+        "Food": (
+            "chocolate", "noodle", "snack", "peanut butter cup", "hazelnut spread",
+            "food", "candy", "biscuit", "cookie"
+        ),
+        "Fashion": (
+            "sneaker", "shoe", "jean", "clothing", "shirt", "dress", "apparel"
+        ),
+        "Home": (
+            "air fryer", "cooktop", "induction", "cookware", "glass bottle", "appliance"
+        ),
+    }
+
+    @classmethod
+    def category_for_description(cls, description: Optional[str]) -> Optional[str]:
+        """Map a clearly described visible product to a broad catalog category."""
+        normalized = (description or "").casefold().replace("-", " ")
+        matches = [
+            category for category, terms in cls._CATEGORY_TERMS.items()
+            if any(term in normalized for term in terms)
+        ]
+        return matches[0] if len(matches) == 1 else None
+
     def __init__(self):
         self._reference_hashes: Dict[str, List[imagehash.ImageHash]] = {}
         self._load_reference_hashes()

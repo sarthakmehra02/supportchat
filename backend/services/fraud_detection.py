@@ -750,11 +750,52 @@ class DecisionMatrixEngine:
                     "frame_id": frame.frame_id,
                     "product_match": result.get("raw_decision", {}).get("product_match", "UNKNOWN"),
                     "confidence": result.get("raw_decision", {}).get("confidence", "low"),
+                    "detected_product": result.get("raw_decision", {}).get("detected_product"),
+                    "detected_category": product_identity_service.category_for_description(
+                        result.get("raw_decision", {}).get("detected_product")
+                    ),
                     "reasoning": result.get("raw_decision", {}).get("reasoning", "")
                 }
                 for frame, result in zip(analysis_frames, vlm_results)
             ]
         }
+
+        # A clearly unrelated product family across multiple independent frames
+        # is strong mismatch evidence even when exact-SKU comparison votes are
+        # inconclusive. A single model description is never enough to decide.
+        expected_product_category = (
+            expected_category
+            or product_identity_service.category_for_description(expected_product)
+        )
+        recognized_mismatch_frames = [
+            assessment for assessment in reference_product_check["frame_assessments"]
+            if assessment.get("detected_category")
+            and expected_product_category
+            and assessment["detected_category"].casefold() != expected_product_category.casefold()
+            and assessment.get("confidence") in {"medium", "high"}
+        ]
+        unique_mismatch_frame_ids = {
+            assessment.get("frame_id") for assessment in recognized_mismatch_frames
+            if assessment.get("frame_id")
+        }
+        corroborated_category_mismatch = len(unique_mismatch_frame_ids) >= 2
+        normalized_claim_text = (defect_description or "").casefold()
+        wrong_product_reported = any(phrase in normalized_claim_text for phrase in (
+            "wrong product", "wrong item", "incorrect product", "incorrect item",
+            "received a different product", "received a different item",
+            "not the product i ordered", "not what i ordered", "different from what i ordered"
+        ))
+        reference_product_check["expected_category"] = expected_product_category
+        reference_product_check["corroborated_category_mismatch"] = corroborated_category_mismatch
+        reference_product_check["mismatch_frame_count"] = len(unique_mismatch_frame_ids)
+        reference_product_check["wrong_product_reported"] = wrong_product_reported
+        if corroborated_category_mismatch:
+            reference_product_check["product_match"] = "NO"
+            reference_product_check["mismatch_basis"] = "corroborated_product_category_mismatch"
+            reference_product_check["detected_mismatch_categories"] = sorted({
+                assessment["detected_category"] for assessment in recognized_mismatch_frames
+            })
+
         prod_identity_res["catalog_reference_check"] = reference_product_check
         prod_identity_res["catalog_reference_image_provided"] = bool(catalog_reference_image)
         prod_identity_res["catalog_sku"] = expected_sku
@@ -782,6 +823,44 @@ class DecisionMatrixEngine:
         elif model_product_match == "UNKNOWN" and "PRODUCT_IDENTITY_UNKNOWN" not in reason_codes:
             reason_codes.append("PRODUCT_IDENTITY_UNKNOWN")
             weighted_fraud_score += 15
+
+        if corroborated_category_mismatch:
+            prod_identity_res["match"] = False
+            prod_identity_res["confidence"] = "high"
+            reason_codes[:] = [code for code in reason_codes if code != "PRODUCT_IDENTITY_UNKNOWN"]
+            if "CATALOG_IDENTITY_MISMATCH" not in reason_codes:
+                reason_codes.append("CATALOG_IDENTITY_MISMATCH")
+                if not wrong_product_reported:
+                    weighted_fraud_score += 55
+            mismatch_note = (
+                f"The video shows a different product category from the purchased item in "
+                f"{len(unique_mismatch_frame_ids)} sampled frames "
+                f"({expected_product_category} ordered; "
+                f"{', '.join(sorted({a['detected_category'] for a in recognized_mismatch_frames}))} shown)."
+            )
+            flags.append(mismatch_note)
+            if wrong_product_reported:
+                reason_codes.append("WRONG_PRODUCT_REPORTED")
+                flags.append("The customer reported receiving the wrong product; the video corroborates that report.")
+
+        early_frame_count = len(vlm_results)
+        early_identity_mismatch_votes = sum(
+            result.get("raw_decision", {}).get("product_match") == "NO"
+            and result.get("raw_decision", {}).get("confidence") == "high"
+            for result in vlm_results
+        )
+        corroborated_vlm_identity_mismatch = (
+            early_frame_count >= 3
+            and early_identity_mismatch_votes == early_frame_count
+            and prod_identity_res.get("match") is False
+        )
+        confirmed_wrong_product_claim = wrong_product_reported and (
+            corroborated_category_mismatch or corroborated_vlm_identity_mismatch
+        )
+        if confirmed_wrong_product_claim:
+            if "WRONG_PRODUCT_REPORTED" not in reason_codes:
+                reason_codes.append("WRONG_PRODUCT_REPORTED")
+            flags.append("The customer reported receiving the wrong product, and multiple video frames corroborate the catalog mismatch.")
         for result in vlm_results:
             flags.extend(flag for flag in result.get('flags', [])
                          if not (call_b == 'YES' and str(flag).startswith('Defect Unverified:')))
@@ -885,6 +964,25 @@ class DecisionMatrixEngine:
                 errors=processing_errors
             )
 
+        if corroborated_category_mismatch:
+            return cls._build_video_decision_payload(
+                decision="AUTO_REJECT",
+                status="auto_rejected",
+                fraud_score=max(85, final_fraud_score),
+                confidence="high",
+                reason_codes=list(dict.fromkeys(reason_codes)),
+                flags=flags + ["Claim rejected: sampled evidence consistently shows a different product category, and the customer did not report receiving the wrong item."],
+                policy_res=policy_res,
+                taxonomy_res=taxonomy_res,
+                product_id_res=prod_identity_res,
+                ai_risk_res=ai_content_risk,
+                temporal_res=video_consistency_res,
+                videos_summary=videos_summary,
+                frames_summary=frames_summary,
+                image_evidence_res=image_evidence_res,
+                errors=processing_errors
+            )
+
         # 0. Repeat Abuser check -> Escalates to Human Specialist
         if is_repeat_abuser:
             reason_codes.append("REPEAT_CLAIM_ABUSE_RULE")
@@ -895,6 +993,27 @@ class DecisionMatrixEngine:
                 fraud_score=max(50, final_fraud_score),
                 confidence=evidence_confidence,
                 reason_codes=reason_codes,
+                flags=flags,
+                policy_res=policy_res,
+                taxonomy_res=taxonomy_res,
+                product_id_res=prod_identity_res,
+                ai_risk_res=ai_content_risk,
+                temporal_res=video_consistency_res,
+                videos_summary=videos_summary,
+                frames_summary=frames_summary,
+                image_evidence_res=image_evidence_res,
+                errors=processing_errors
+            )
+
+        # Auto-approve a wrong-item allegation only when the customer reports it
+        # and at least two distinct sampled frames corroborate another category.
+        if confirmed_wrong_product_claim:
+            return cls._build_video_decision_payload(
+                decision="AUTO_APPROVE",
+                status="auto_approved",
+                fraud_score=min(30, final_fraud_score),
+                confidence="high",
+                reason_codes=list(dict.fromkeys(reason_codes)),
                 flags=flags,
                 policy_res=policy_res,
                 taxonomy_res=taxonomy_res,

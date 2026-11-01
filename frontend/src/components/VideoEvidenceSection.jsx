@@ -276,7 +276,9 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         ? modelProductMatch === 'YES'
                             ? 'The AI comparison supports a match to the purchased SKU reference image. This is supporting evidence, not definitive proof of product identity.'
                             : modelProductMatch === 'NO'
-                                ? 'The AI comparison found the evidence may not match the purchased SKU reference image. Review both images before deciding.'
+                                ? referenceCheck.mismatch_basis === 'corroborated_product_category_mismatch'
+                                    ? `The video is classified as ${referenceCheck.detected_mismatch_categories?.join(', ') || 'a different product category'} in ${referenceCheck.mismatch_frame_count} sampled frames; the ordered item is ${referenceCheck.expected_category || 'in another category'}.`
+                                    : 'The AI comparison found the evidence may not match the purchased SKU reference image. Review both images before deciding.'
                                 : 'The purchased SKU reference image was sent for comparison, but the result is inconclusive. Product identity is not verified; compare the images directly.'
                         : 'This claim predates paired catalog comparison. The source image is shown for agent review; the stored AI result did not use it.'}</p>
 
