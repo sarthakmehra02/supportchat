@@ -109,7 +109,7 @@ export const AgentPortal = () => {
                 if (ctx && ctx.messages) {
                     setClaimContext(ctx);
                 }
-                if (ctx?.lock_info) {
+                if (!isClaimClosed(ctx?.claim?.status || selectedClaim.status) && ctx?.lock_info) {
                     setLockInfo(ctx.lock_info);
                     setIsLockedByOther(ctx.lock_info.agent_id !== activeAgentId);
                 } else {
@@ -126,7 +126,7 @@ export const AgentPortal = () => {
             return err.status !== 401 && err.status !== 403;
         } });
         return () => { active = false; stop(); };
-    }, [selectedClaim?.id, activeAgentId]);
+    }, [selectedClaim?.id, selectedClaim?.status, activeAgentId]);
 
     const handleSelectClaim = async (claim) => {
         selectedClaimId.current = claim.id;
@@ -140,6 +140,9 @@ export const AgentPortal = () => {
             const ctx = await api.getClaimContext(claim.id);
             if (selectedClaimId.current !== claim.id) return;
             setClaimContext(ctx);
+
+            // Closed cases are view-only and must not acquire an agent work lock.
+            if (isClaimClosed(ctx?.claim?.status || claim.status)) return;
 
             // Attempt to acquire atomic exclusive lock
             try {
@@ -252,6 +255,8 @@ export const AgentPortal = () => {
 
     const FILTER_TABS = ['flagged', 'all', 'approved', 'rejected'];
     const claimClosed = isClaimClosed(selectedClaim?.status);
+    const closedClaim = claimContext?.claim || selectedClaim;
+    const closedResolution = closedClaim?.resolution || closedClaim?.resolution_note || closedClaim?.agent_notes;
 
     const hasVideoEvidence = Boolean(
         claimContext?.claim?.videos?.length ||
@@ -374,7 +379,7 @@ export const AgentPortal = () => {
                         {selectedClaim ? (
                             <div className="max-w-4xl mx-auto space-y-5">
                                 {/* Lock Status Alert */}
-                                {isLockedByOther ? (
+                                {!claimClosed && isLockedByOther ? (
                                     <div className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded-md flex items-start justify-between text-xs animate-in fade-in">
                                         <div className="flex items-start gap-2.5">
                                             <span className="text-base leading-none mt-0.5">🔒</span>
@@ -391,7 +396,7 @@ export const AgentPortal = () => {
                                             Read-Only Mode
                                         </span>
                                     </div>
-                                ) : lockInfo ? (
+                                ) : !claimClosed && lockInfo ? (
                                     <div className="bg-blue-50 border border-blue-200 text-agent-blue px-4 py-2.5 rounded-md flex items-center justify-between text-xs animate-in fade-in">
                                         <div className="flex items-center gap-2">
                                             <Lock className="w-3.5 h-3.5 text-agent-blue shrink-0" />
@@ -616,7 +621,25 @@ export const AgentPortal = () => {
                                     </div>
                                 )}
 
-                                {/* Agent Decision Console */}
+                                {/* Closed claims show their recorded outcome instead of an adjudication form. */}
+                                {claimClosed ? (
+                                    <div className="ledger-card p-6 space-y-3 border-l-4 border-l-slate">
+                                        <div className="flex items-center gap-2">
+                                            <ShieldCheck className="w-4 h-4 text-slate" />
+                                            <h3 className="text-sm font-medium text-ink">Claim decision recorded</h3>
+                                            <StatusBadge status={selectedClaim.status} />
+                                        </div>
+                                        <p className="text-sm text-slate">
+                                            This claim is closed. Agent replies and further approval or rejection are disabled.
+                                        </p>
+                                        <div className="rounded-md border border-slate-border bg-paper p-3">
+                                            <div className="text-xs font-medium text-ink mb-1">Recorded decision rationale</div>
+                                            <p className="text-sm text-slate">
+                                                {closedResolution || 'No decision rationale was saved for this claim.'}
+                                            </p>
+                                        </div>
+                                    </div>
+                                ) : (
                                 <div className="ledger-card p-6 space-y-4">
                                     <div className="flex items-center justify-between">
                                         <h3 className="text-sm font-medium text-ink">Specialist Adjudication</h3>
@@ -670,6 +693,7 @@ export const AgentPortal = () => {
                                         </div>
                                     )}
                                 </div>
+                                )}
                             </div>
                         ) : (
                             <div className="h-full flex flex-col items-center justify-center text-center gap-3">

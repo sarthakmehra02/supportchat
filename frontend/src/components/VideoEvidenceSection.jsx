@@ -273,12 +273,16 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         </span>
                     </div>
                     <p className="text-xs text-slate">{referenceWasSent
-                        ? 'The AI compared sampled evidence with the purchased SKU catalog photo. Confirm the result before deciding.'
+                        ? modelProductMatch === 'YES'
+                            ? 'The AI comparison supports a match to the purchased SKU reference image. This is supporting evidence, not definitive proof of product identity.'
+                            : modelProductMatch === 'NO'
+                                ? 'The AI comparison found the evidence may not match the purchased SKU reference image. Review both images before deciding.'
+                                : 'The purchased SKU reference image was sent for comparison, but the result is inconclusive. Product identity is not verified; compare the images directly.'
                         : 'This claim predates paired catalog comparison. The source image is shown for agent review; the stored AI result did not use it.'}</p>
 
                     <div className="text-xs text-slate space-y-1">
                         <div className="flex justify-between">
-                            <span>Perceptual hash similarity:</span>
+                            <span>Perceptual image similarity (not match confidence):</span>
                             <span className="font-mono font-semibold text-ink">
                                 {Number.isFinite(prodIdentity.similarity_score) ? `${Math.round(prodIdentity.similarity_score * 100)}%` : 'Not available'}
                             </span>
