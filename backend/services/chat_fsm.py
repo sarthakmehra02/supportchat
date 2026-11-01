@@ -550,7 +550,7 @@ class ChatFSM:
             next_state = "ESCALATED"
             state["mode"] = "human"
             if has_unverified:
-                bot_message = "Visual inspection could not confirm visible physical defect in the photo. Your case has been transferred to a Support Specialist for manual verification."
+                bot_message = "The photo did not let us confirm the reported defect. Your case has been queued for specialist review. This is not a live agent chat."
             elif has_mismatch:
                 bot_message = "The uploaded photo appears to differ from the catalog item. Your case has been transferred to a specialist for human review."
             else:
@@ -701,7 +701,8 @@ class ChatFSM:
             resolution_text = "Claim routed to specialist for manual video inspection."
             bot_message = (
                 f"Thank you for uploading {len(video_payloads)} video evidence file(s). "
-                f"Your case has been transferred to a Support Specialist for detailed review in the agent portal."
+                "Your video evidence has been received and your case has been queued for specialist review. "
+                "This is not a live agent chat."
             )
 
         # Append bot resolution message to conversation transcript

@@ -269,7 +269,7 @@ export const FloatingChatWidget = ({
                                     </h3>
                                     {mode === 'human' ? (
                                         <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-100 text-agent-blue border border-blue-200">
-                                            LIVE AGENT
+                                            SPECIALIST REVIEW
                                         </span>
                                     ) : (
                                         <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-50 text-verify-teal border border-emerald-200">
@@ -317,16 +317,6 @@ export const FloatingChatWidget = ({
                         <>
                             {/* State Progress Bar */}
                             <StateProgressBar currentState={currentState} />
-
-                            {/* Human Agent Escalation Notice */}
-                            {mode === 'human' && (
-                                <div className="bg-blue-50 border-b border-blue-200 px-4 py-2 flex items-center gap-2 text-xs text-agent-blue">
-                                    <UserCheck className="w-4 h-4 shrink-0" />
-                                    <span>
-                                        <strong>Live Specialist Handover Active —</strong> A support agent has joined this ledger case.
-                                    </span>
-                                </div>
-                            )}
 
                             {/* Review Flag Notice */}
                             {claimResolution && claimResolution.status === 'flagged' && mode !== 'human' && (

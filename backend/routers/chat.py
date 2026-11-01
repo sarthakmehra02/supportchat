@@ -375,8 +375,8 @@ def escalate_to_human(payload: HandoverRequest, user: Dict[str, Any] = Depends(g
         state["handover_brief"] = llm_service.generate_handover_brief(claim_data, state.get("messages", []))
 
     handover_notice = (
-        "This conversation has been transferred to a Support Specialist. "
-        "A live agent is reviewing your case."
+        "Your request for specialist support has been added to the case review queue. "
+        "A specialist has not joined this chat yet."
     )
     state["messages"].append({
         "sender": "system",

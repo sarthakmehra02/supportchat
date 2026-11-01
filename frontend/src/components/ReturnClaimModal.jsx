@@ -386,7 +386,7 @@ export const ReturnClaimModal = ({
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-paper text-slate border border-slate-border">ARCHIVED TRANSCRIPT</span>
                                 ) : mode === 'human' && !claimClosed ? (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-100 text-agent-blue border border-blue-200">
-                                        LIVE SPECIALIST
+                                    SPECIALIST REVIEW
                                     </span>
                                 ) : (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-50 text-verify-teal border border-emerald-200">
@@ -432,28 +432,6 @@ export const ReturnClaimModal = ({
 
                 {/* State Progress Stepper */}
                 <StateProgressBar currentState={currentState} />
-
-                {/* Handover Notice Banner */}
-                {mode === 'human' && !claimClosed && !sessionExpired && (
-                    <div className="bg-blue-50 border-b border-blue-200 px-4 py-2 flex items-center justify-between text-xs text-agent-blue shrink-0">
-                        <div className="flex items-center gap-2">
-                            <UserCheck className="w-4 h-4 shrink-0" />
-                            <span>
-                                <strong>Live Support Agent Handover Active —</strong> A specialist is reviewing your claim and chatting with you live.
-                            </span>
-                        </div>
-                        <a
-                            href={`/agent?claim_id=${claimResolution?.claim_id || claimResolution?.id || existingClaim?.id || ''}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-agent-blue text-white text-[11px] font-medium hover:bg-blue-700 transition-colors shrink-0 ml-2"
-                            title="Open Agent Desk in a new tab to see agent perspective"
-                        >
-                            Open Agent Desk ↗
-                        </a>
-                    </div>
-                )}
-
 
                 {/* Review Flag Notice */}
                 {claimResolution && claimResolution.status === 'flagged' && mode !== 'human' && (
