@@ -82,6 +82,13 @@ class VisionService:
                 "For a stale or rancid food report, do not claim to verify smell or taste from a video. "
                 "Use YES only for clear visible spoilage such as mold; otherwise use UNKNOWN.\n"
             )
+        if damage_code == "FOOD_CONTAMINATION":
+            return (
+                "For a food-contamination report, inspect the customer's evidence for the specifically reported worms, larvae, insects, mold, "
+                "or foreign material. Use YES only when the reported contaminant is clearly visible in or on the food; "
+                "use NO only when the relevant area is clearly visible and the reported contaminant is absent; otherwise use UNKNOWN. "
+                "Do not mistake package graphics, shadows, or crumbs for contamination.\n"
+            )
         if damage_code == "WRONG_ITEM":
             return (
                 "For a wrong-item report, assess item mismatch using product_match and the catalog reference. "
@@ -110,7 +117,7 @@ class VisionService:
         api_key = api_key.strip("'\"")
 
         model = settings.VISION_MODEL or "meta/llama-3.2-11b-vision-instruct"
-        prompt_version = "v6_issue_specific_paired_catalog_verification"
+        prompt_version = "v7_issue_specific_evidence_guidance"
 
         # Prepare image URL
         image_data_url = None

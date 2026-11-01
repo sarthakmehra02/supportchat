@@ -22,6 +22,7 @@ class DamageCode(str, Enum):
     MISSING_COMPONENT = "MISSING_COMPONENT"
     WRONG_ITEM = "WRONG_ITEM"
     EXPIRED_FOOD = "EXPIRED_FOOD"
+    FOOD_CONTAMINATION = "FOOD_CONTAMINATION"
     STALE_RANCID = "STALE_RANCID"
 
     # Functional defects (photo may be supplementary or serial proof)
@@ -50,7 +51,8 @@ VISUAL_KEYWORDS = {
         "not the product i ordered", "not what i ordered", "not what i had ordered",
         "this is not my product", "this is not my order", "wrong color", "wrong model", "sent wrong"
     ],
-    DamageCode.EXPIRED_FOOD: ["expired", "past expiry", "mold", "mould", "fungus"],
+    DamageCode.EXPIRED_FOOD: ["expired", "past expiry", "past the expiry", "past its expiry", "out of date", "use-by date", "best-before date"],
+    DamageCode.FOOD_CONTAMINATION: ["worm", "worms", "maggot", "maggots", "larvae", "insect", "insects", "bug", "bugs", "mold", "mould", "fungus", "foreign object", "contaminated"],
     DamageCode.STALE_RANCID: ["stale", "rancid", "spoiled", "smells bad", "bad taste"]
 }
 
@@ -82,6 +84,27 @@ class DefectTaxonomy:
                         "requires_photo": True,
                         "confidence": "high",
                         "description": "Wrong product reported; compare the received item with the order reference"
+                    }
+                if code == DamageCode.EXPIRED_FOOD:
+                    return {
+                        "claim_type": ClaimType.VISUAL.value,
+                        "damage_code": code.value,
+                        "requires_photo": True,
+                        "confidence": "high",
+                        "description": "Expired product reported; verify the printed date on the package label"
+                    }
+                if code == DamageCode.FOOD_CONTAMINATION:
+                    subject = "worms or larvae" if any(term in text for term in ("worm", "maggot", "larva")) else (
+                        "insects" if any(term in text for term in ("insect", "bug")) else (
+                            "mold or foreign material" if any(term in text for term in ("mold", "mould", "fungus")) else "food contamination"
+                        )
+                    )
+                    return {
+                        "claim_type": ClaimType.VISUAL.value,
+                        "damage_code": code.value,
+                        "requires_photo": True,
+                        "confidence": "high",
+                        "description": f"Reported {subject}; visual confirmation required"
                     }
                 return {
                     "claim_type": ClaimType.VISUAL.value,

@@ -31,13 +31,21 @@ def closed_claim_status(state: Dict[str, Any]) -> Optional[str]:
     return status if status in CLOSED_CLAIM_STATUSES else None
 
 
-def _issue_evidence_request(damage_code: str) -> str:
+def _issue_evidence_request(damage_code: str, defect_description: str = "") -> str:
+    description = (defect_description or "").casefold()
+    if damage_code == "FOOD_CONTAMINATION":
+        if any(term in description for term in ("worm", "maggot", "larva", "insect", "bug")):
+            return "Please upload a close-up photo or short video clearly showing the worms or larvae in the food, along with the product package and label."
+        if any(term in description for term in ("mold", "mould", "fungus")):
+            return "Please upload a close-up photo or short video clearly showing the mold or fungus on the food, along with the product package and label."
+        return "Please upload a close-up photo or short video clearly showing the reported foreign material in the product, along with its package and label."
+
     requests = {
         "WRONG_ITEM": "Please upload a clear video or photo showing the item you received and its label or packaging, so we can compare it with your order.",
-        "EXPIRED_FOOD": "Please upload a clear video or photo of the package and its printed expiry, use-by, or best-before date.",
+        "EXPIRED_FOOD": "Please upload a close-up photo or short video of the product label showing its printed expiry, use-by, or best-before date, and include the package.",
         "STALE_RANCID": "Please upload a clear photo or video showing any visible spoilage. Smell or taste alone cannot be confirmed from an image.",
-        "BROKEN_PART": "Please show the broken part and where it connects to the product in a clear video or photo.",
-        "PHYSICAL_CRACK": "Please show the crack clearly in a photo or short video, including enough of the product to identify where it is.",
+        "BROKEN_PART": "Please upload a close-up photo or short video showing the broken part and where it connects to the rest of the product.",
+        "PHYSICAL_CRACK": "Please upload a close-up photo or short video of the cracked or broken part, with enough of the product visible to identify its location.",
         "SHATTERED_SCREEN": "Please show the screen damage clearly in a photo or short video.",
         "MISSING_COMPONENT": "Please show the item and the missing component or included-items list in a clear photo or video."
     }
@@ -47,12 +55,21 @@ def _issue_evidence_request(damage_code: str) -> str:
     )
 
 
-def _verified_issue_finding(damage_code: str) -> str:
+def _verified_issue_finding(damage_code: str, defect_description: str = "") -> str:
+    description = (defect_description or "").casefold()
+    if damage_code == "FOOD_CONTAMINATION":
+        if any(term in description for term in ("worm", "maggot", "larva", "insect", "bug")):
+            return "the reported worms or larvae visibly present in the food"
+        if any(term in description for term in ("mold", "mould", "fungus")):
+            return "visible mold or fungus on the food"
+        return "the reported foreign material visibly present in the product"
+
     findings = {
         "EXPIRED_FOOD": "a readable expiry, use-by, or best-before date that had passed",
+        "FOOD_CONTAMINATION": "the reported contamination visibly present in the product",
         "STALE_RANCID": "visible signs of spoilage on the product",
-        "BROKEN_PART": "the reported broken part",
-        "PHYSICAL_CRACK": "the reported crack in the product",
+        "BROKEN_PART": "the reported broken part and its damaged connection",
+        "PHYSICAL_CRACK": "the reported crack or break in the product",
         "SHATTERED_SCREEN": "the reported screen damage",
         "TEAR_FABRIC": "the reported tear in the material",
         "LIQUID_STAIN": "the reported liquid damage or stain",
@@ -425,7 +442,7 @@ class ChatFSM:
                 state["current_state"] = next_state
                 bot_reply = (
                     f"Thank you for reporting this issue ({tax.get('description', 'Defect identified')}). "
-                    f"{_issue_evidence_request(tax.get('damage_code', 'UNKNOWN'))}"
+                    f"{_issue_evidence_request(tax.get('damage_code', 'UNKNOWN'), user_text)}"
                 )
 
                 # Persist claim in database immediately so it shows in Customer Claims & Agent Portal
@@ -712,7 +729,7 @@ class ChatFSM:
                 )
             else:
                 damage_code = (eval_res.get("taxonomy") or {}).get("damage_code", "UNKNOWN")
-                verified_finding = _verified_issue_finding(damage_code)
+                verified_finding = _verified_issue_finding(damage_code, state.get("defect_description", ""))
                 resolution_text = (
                     f"Claim auto-approved: video evidence verified {verified_finding}. "
                     "No payment has been issued."
@@ -739,10 +756,12 @@ class ChatFSM:
                 damage_code = (eval_res.get("taxonomy") or {}).get("damage_code", "UNKNOWN")
                 if damage_code == "EXPIRED_FOOD":
                     not_verified = "a readable expiry, use-by, or best-before date that had passed"
+                elif damage_code == "FOOD_CONTAMINATION":
+                    not_verified = _verified_issue_finding(damage_code, state.get("defect_description", ""))
                 elif damage_code == "STALE_RANCID":
                     not_verified = "clear visible signs of spoilage"
                 else:
-                    not_verified = _verified_issue_finding(damage_code)
+                    not_verified = _verified_issue_finding(damage_code, state.get("defect_description", ""))
                 resolution_text = (
                     f"Claim declined because the video did not clearly show {not_verified}. "
                     "No payment has been issued."
@@ -765,7 +784,7 @@ class ChatFSM:
             state["mode"] = "human"
             resolution_text = "Claim routed to specialist for manual video inspection."
             damage_code = (eval_res.get("taxonomy") or {}).get("damage_code", "UNKNOWN")
-            issue_finding = _verified_issue_finding(damage_code)
+            issue_finding = _verified_issue_finding(damage_code, state.get("defect_description", ""))
             bot_message = (
                 f"Thank you for uploading {len(video_payloads)} video evidence file(s). "
                 f"We could not confidently verify {issue_finding} from the video, so your evidence has been queued for specialist review. "
