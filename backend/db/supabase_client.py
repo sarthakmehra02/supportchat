@@ -101,6 +101,12 @@ class DatabaseManager:
     def _init_seed_claims(self):
         """Initialize claims collection from local persistence or seed defaults."""
         self._memory_claims = {}
+        # A database-backed deployment must treat Supabase as the source of truth.
+        # Loading local demo claims here makes cleared claims reappear in API
+        # responses because get_all_claims merges this in-memory cache with DB rows.
+        if self.client:
+            return
+
         local_file = os.path.join(os.path.dirname(__file__), "local_claims_store.json")
         if os.path.exists(local_file) and os.path.getsize(local_file) > 0:
             try:
