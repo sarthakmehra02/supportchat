@@ -43,7 +43,7 @@ MAX_CLAIM_TOTAL_DURATION_SECONDS = 18.0
 MAX_VIDEOS_PER_CLAIM = 3
 MAX_VIDEO_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB per video
 MAX_BATCH_FILE_SIZE_BYTES = 60 * 1024 * 1024  # 60 MB total per upload
-MAX_ANALYSIS_FRAME_DIMENSION = 1600
+MAX_ANALYSIS_FRAME_DIMENSION = 960
 
 # Evidence is retained in private cloud storage, never a local uploads folder.
 
@@ -441,7 +441,9 @@ class VideoProcessingService:
             frame_phash = str(imagehash.phash(pil_img))
 
             # Encode frame to JPEG bytes
-            encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 92]
+            # Keep persisted evidence compact as well as bounding the decoded
+            # image size; this matters on Render's 512 MiB free instance.
+            encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 82]
             success, enc_buf = cv2.imencode(".jpg", bgr_frame, encode_param)
             frame_bytes = enc_buf.tobytes() if success else b""
 

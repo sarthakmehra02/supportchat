@@ -47,12 +47,16 @@ class VisionService:
             if img.mode in ("RGBA", "P"):
                 img = img.convert("RGB")
 
-            max_dim = 1280
+            # Video frames are submitted one at a time, but paired evidence and
+            # catalog images still create transient copies during JPEG/base64
+            # encoding. Keep the request representation bounded for small RAM
+            # instances while retaining enough detail for visible defect checks.
+            max_dim = 768
             if img.width > max_dim or img.height > max_dim:
                 img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
 
             buffer = io.BytesIO()
-            img.save(buffer, format="JPEG", quality=90)
+            img.save(buffer, format="JPEG", quality=80)
             b64 = base64.b64encode(buffer.getvalue()).decode("utf-8")
             return f"data:image/jpeg;base64,{b64}"
         except Exception:
@@ -139,7 +143,7 @@ class VisionService:
                     ]
                 }
             ],
-            "max_tokens": 2048,
+            "max_tokens": 768,
             "temperature": 0.05,
             "stream": False
         }
