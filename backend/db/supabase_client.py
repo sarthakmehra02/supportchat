@@ -481,6 +481,72 @@ class DatabaseManager:
                 # Optional foreign keys if matching UUIDs exist
                 self.client.table("claims").insert(insert_payload).execute()
             except Exception as e:
+                # The schema allows only one open claim per order item. If a
+                # customer starts another inquiry for that same item, attach
+                # the new session/evidence to the existing case instead of
+                # returning a memory-only claim that disappears on restart.
+                is_open_claim_conflict = (
+                    getattr(e, "code", None) == "23505"
+                    and "uq_open_claim_per_order_item" in str(e)
+                )
+                if is_open_claim_conflict:
+                    try:
+                        existing_rows = (
+                            self.client.table("claims")
+                            .select("*")
+                            .eq("order_item_id", order_item_id)
+                            .in_("status", ["draft", "in_review", "awaiting_customer"])
+                            .limit(1)
+                            .execute()
+                            .data
+                            or []
+                        )
+                        if existing_rows:
+                            existing_row = existing_rows[0]
+                            existing_id = str(existing_row["id"])
+                            existing_claim = self._normalize_claim_row(existing_row)
+                            original_id = claim_data["id"]
+                            claim_data["id"] = existing_id
+                            claim_data["created_at"] = existing_claim.get("created_at") or claim_data["created_at"]
+                            existing_claim.update(claim_data)
+
+                            update_payload = {
+                                "status": "in_review" if existing_claim.get("status") == "flagged" else existing_claim.get("status", "in_review"),
+                                "defect_text": existing_claim.get("defect_description", ""),
+                                "refund_amount_inr": float(existing_claim.get("refund_amount", 0.0)),
+                                "fraud_score": int(existing_claim.get("fraud_score", 0)),
+                                "reason_codes": existing_claim.get("fraud_flags", []),
+                                "verification": self._claim_verification(existing_claim),
+                                "resolution_note": existing_claim.get("resolution", "")
+                            }
+                            self.client.table("claims").update(update_payload).eq("id", existing_id).execute()
+
+                            self._memory_claims.pop(original_id, None)
+                            self._memory_claims[existing_id] = existing_claim
+                            self._save_local_claims()
+                            print(f"[DB] Reused existing open claim {existing_id} for order item {order_item_id}.")
+                            return existing_claim
+                    except Exception as reuse_error:
+                        # Never leave the unpersisted duplicate visible in the
+                        # local cache: agent/evidence APIs require a real DB FK.
+                        self._memory_claims.pop(claim_id, None)
+                        self._save_local_claims()
+                        print(f"[DB] Could not reuse existing open claim for order item {order_item_id}: {reuse_error}")
+                        raise RuntimeError(
+                            f"An open claim already exists for order item {order_item_id}, "
+                            "but it could not be loaded. Retry after the claim service recovers."
+                        ) from reuse_error
+
+                    # The unique constraint proves a persisted open claim
+                    # exists. If it could not be loaded, fail clearly instead
+                    # of exposing a memory-only claim that disappears later.
+                    self._memory_claims.pop(claim_id, None)
+                    self._save_local_claims()
+                    raise RuntimeError(
+                        f"An open claim already exists for order item {order_item_id}, "
+                        "but it could not be loaded. Retry after the claim service recovers."
+                    ) from e
+
                 # Log but keep memory record functional
                 print(f"[DB] Supabase claims insert notice (operating with synced memory store): {e}")
 
