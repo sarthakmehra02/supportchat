@@ -84,7 +84,7 @@ class VisionService:
         api_key = api_key.strip("'\"")
 
         model = settings.VISION_MODEL or "meta/llama-3.2-11b-vision-instruct"
-        prompt_version = "v4_paired_catalog_cautious_defect_audit"
+        prompt_version = "v5_paired_catalog_required_product_description"
 
         # Prepare image URL
         image_data_url = None
@@ -112,8 +112,10 @@ class VisionService:
             "The first image is the customer's evidence. "
             + ("The second image is the catalog reference photo for the purchased SKU." if reference_image_bytes else "No catalog reference photo is available.")
             + "\nINSPECTION GUIDELINES:\n"
-            "1. Product identity: compare the evidence item to the catalog reference photo. Judge the specific product/model, not merely the category. "
-            "If the reference is absent, the view is insufficient, or you cannot distinguish the exact model, answer UNKNOWN.\n"
+            "1. Product identity: first identify and describe the actual object visible in the customer's evidence in detected_product, even when exact identity is uncertain. "
+            "Then compare it to the catalog reference photo and judge the specific product/model, not merely the category. "
+            "If you cannot distinguish the exact model, product_match may be UNKNOWN, but detected_product must still name the visible object/category whenever recognizable. "
+            "Do not set detected_product to null merely because product_match is UNKNOWN.\n"
             "2. Physical condition: assess only damage directly visible in the customer's evidence image; the catalog photo is for identity only. "
             "Do not use the customer's words as evidence. A normal pivot, swivel, folded position, or partially hidden joint is not proof of damage. "
             "Use YES only for clearly visible physical damage; use NO if the reported part is clearly visible and intact; otherwise use UNKNOWN.\n"

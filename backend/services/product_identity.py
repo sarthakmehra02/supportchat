@@ -11,6 +11,7 @@ strict false-positive prevention:
 
 import os
 import io
+import re
 from typing import Dict, Any, Optional, List
 from PIL import Image
 import imagehash
@@ -52,6 +53,35 @@ class ProductIdentityService:
             if any(term in normalized for term in terms)
         ]
         return matches[0] if len(matches) == 1 else None
+
+    @classmethod
+    def category_for_assessment(
+        cls,
+        detected_product: Optional[str],
+        reasoning: Optional[str]
+    ) -> Optional[str]:
+        """Prefer the explicit visible-object field, then the evidence description."""
+        detected_category = cls.category_for_description(detected_product)
+        if detected_category:
+            return detected_category
+
+        text = reasoning or ""
+        evidence_match = re.search(
+            r"(?:customer(?:'s)?\s+)?(?:evidence\s+)?(?:image|video|frame|photo)\s+shows?\s+([^.;]+)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if evidence_match:
+            evidence_description = re.split(
+                r"\b(?:whereas|while|but|however|compared\s+to)\b",
+                evidence_match.group(1),
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+            evidence_category = cls.category_for_description(evidence_description)
+            if evidence_category:
+                return evidence_category
+        return cls.category_for_description(text)
 
     def __init__(self):
         self._reference_hashes: Dict[str, List[imagehash.ImageHash]] = {}

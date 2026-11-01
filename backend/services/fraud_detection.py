@@ -751,8 +751,9 @@ class DecisionMatrixEngine:
                     "product_match": result.get("raw_decision", {}).get("product_match", "UNKNOWN"),
                     "confidence": result.get("raw_decision", {}).get("confidence", "low"),
                     "detected_product": result.get("raw_decision", {}).get("detected_product"),
-                    "detected_category": product_identity_service.category_for_description(
-                        result.get("raw_decision", {}).get("detected_product")
+                    "detected_category": product_identity_service.category_for_assessment(
+                        result.get("raw_decision", {}).get("detected_product"),
+                        result.get("raw_decision", {}).get("reasoning")
                     ),
                     "reasoning": result.get("raw_decision", {}).get("reasoning", "")
                 }
