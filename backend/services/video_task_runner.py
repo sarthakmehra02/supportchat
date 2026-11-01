@@ -20,10 +20,12 @@ TASK_REGISTRY: Dict[str, Dict[str, Any]] = {}
 SESSION_TASK_MAP: Dict[str, str] = {}
 _LOCK = Lock()
 
-# Worker pool with controlled concurrency
-# Render's free instance has 512 MiB. Video decoding and vision requests are
-# memory intensive, so process one job at a time and allow only one queued job.
-_MAX_VIDEO_TASKS = 2
+# Worker pool with controlled concurrency.
+# Render's free instance has 512 MiB, so do not retain queued video payloads
+# while another job is decoding and analyzing.
+# Other requests receive the existing clear "busy" response and can retry when
+# the current verification completes.
+_MAX_VIDEO_TASKS = 1
 _TASK_SLOTS = BoundedSemaphore(_MAX_VIDEO_TASKS)
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video_proc_worker")
 

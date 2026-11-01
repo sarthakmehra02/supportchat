@@ -376,7 +376,9 @@ class VideoProcessingService:
         video_path: str,
         video_id: str,
         original_filename: str,
-        duration: float
+        duration: float,
+        source_width: int = 0,
+        source_height: int = 0
     ) -> List[VideoFrameInfo]:
         """
         STEP 2: Frame Extraction at 1 FPS.
@@ -384,12 +386,6 @@ class VideoProcessingService:
         Preserves video_id, frame_index, timestamp, and computes quality indicators.
         """
         frames: List[VideoFrameInfo] = []
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            return frames
-
-        fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        total_stream_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or (duration * fps))
 
         # Sample timestamps at 1 FPS: 0s, 1s, 2s, 3s, 4s up to duration
         num_target_frames = min(int(MAX_VIDEO_DURATION_SECONDS), max(1, int(duration)))
@@ -398,27 +394,33 @@ class VideoProcessingService:
             timestamps = [0.0]
 
         for idx, ts in enumerate(timestamps):
-            target_frame_num = int(ts * fps)
-            if target_frame_num >= total_stream_frames and total_stream_frames > 0:
-                target_frame_num = max(0, total_stream_frames - 1)
-
-            cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame_num)
-            success, bgr_frame = cap.read()
-            if not success or bgr_frame is None:
-                # Seek by millisecond as fallback
-                cap.set(cv2.CAP_PROP_POS_MSEC, ts * 1000.0)
-                success, bgr_frame = cap.read()
-
-            if not success or bgr_frame is None:
+            # Decode one downscaled sample at a time in FFmpeg. OpenCV's video
+            # capture can retain multiple full-resolution decoder frames; on
+            # 4K phone footage that can exceed Render's 512 MiB free-tier RAM.
+            # One FFmpeg thread plus scaling before Python receives the frame
+            # keeps the peak bounded while preserving the same 1 FPS samples.
+            cmd = [
+                self._ffmpeg_bin,
+                "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-threads", "1", "-ss", str(ts), "-i", video_path,
+                "-filter_threads", "1",
+                "-vf", f"scale={MAX_ANALYSIS_FRAME_DIMENSION}:{MAX_ANALYSIS_FRAME_DIMENSION}:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "-frames:v", "1", "-q:v", "3", "-f", "image2pipe",
+                "-vcodec", "mjpeg", "pipe:1"
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+            except (subprocess.TimeoutExpired, OSError):
+                continue
+            if proc.returncode != 0 or not proc.stdout or len(proc.stdout) > 4 * 1024 * 1024:
+                continue
+            bgr_frame = cv2.imdecode(np.frombuffer(proc.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if bgr_frame is None:
                 continue
 
-            source_h, source_w = bgr_frame.shape[:2]
-            h, w = source_h, source_w
-            longest_edge = max(w, h)
-            if longest_edge > MAX_ANALYSIS_FRAME_DIMENSION:
-                scale = MAX_ANALYSIS_FRAME_DIMENSION / float(longest_edge)
-                analysis_size = (max(1, round(w * scale)), max(1, round(h * scale)))
-                bgr_frame = cv2.resize(bgr_frame, analysis_size, interpolation=cv2.INTER_AREA)
+            sampled_h, sampled_w = bgr_frame.shape[:2]
+            frame_width = int(source_width or sampled_w)
+            frame_height = int(source_height or sampled_h)
 
             # Compute quality indicators (Blur via Laplacian variance & luminance)
             gray = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2GRAY)
@@ -459,8 +461,8 @@ class VideoProcessingService:
                 frame_index=idx,
                 timestamp=round(ts, 2),
                 original_filename=original_filename,
-                width=source_w,
-                height=source_h,
+                width=frame_width,
+                height=frame_height,
                 blur_score=round(blur_variance, 2),
                 brightness=round(brightness, 1),
                 is_blurry=is_blurry,
@@ -473,12 +475,9 @@ class VideoProcessingService:
                 preview_url=frame_storage_url
             )
             frames.append(frame_obj)
-            # Drop full-resolution decode and intermediate image buffers before
-            # seeking to the next timestamp; only the compressed evidence JPEG
-            # remains attached to the frame record.
-            del bgr_frame, gray, rgb_frame, pil_img, enc_buf
+            # Retain only the compact JPEG evidence, not decoded image buffers.
+            del proc, bgr_frame, gray, rgb_frame, pil_img, enc_buf
 
-        cap.release()
         return frames
 
     def filter_and_select_frames(
@@ -640,7 +639,9 @@ class VideoProcessingService:
                 video_path=temp_path,
                 video_id=val_res.video_id,
                 original_filename=val_res.filename,
-                duration=val_res.duration
+                duration=val_res.duration,
+                source_width=val_res.width,
+                source_height=val_res.height
             )
 
             if not raw_frames:
