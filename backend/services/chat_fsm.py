@@ -719,13 +719,13 @@ class ChatFSM:
                 resolution_text = (
                     "Wrong-product claim auto-approved after the uploaded video corroborated "
                     "the reported product mismatch. A delivery partner will be arranged to "
-                    "collect the incorrect item. No payment has been issued."
+                    "collect the incorrect item. Refund transfer is due after collection is confirmed."
                 )
                 bot_message = (
                     "Your wrong-product claim has been approved because the video confirms "
                     "that the item shown is different from the item in your order. A delivery "
-                    "partner will be sent to collect the incorrect product. Payment processing "
-                    "is not connected yet, so no payment has been issued."
+                    "partner will be sent to collect the incorrect product. Your refund will be "
+                    "transferred once the incorrect product has been collected."
                 )
             else:
                 damage_code = (eval_res.get("taxonomy") or {}).get("damage_code", "UNKNOWN")
