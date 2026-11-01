@@ -799,11 +799,16 @@ class DecisionMatrixEngine:
             and len(no_match_frame_ids) > len(yes_match_frame_ids)
         )
         normalized_claim_text = (defect_description or "").casefold()
-        wrong_product_reported = any(phrase in normalized_claim_text for phrase in (
-            "wrong product", "wrong item", "incorrect product", "incorrect item",
-            "received a different product", "received a different item",
-            "not the product i ordered", "not what i ordered", "different from what i ordered"
-        ))
+        wrong_product_reported = (
+            taxonomy_res.get("damage_code") == "WRONG_ITEM"
+            or any(phrase in normalized_claim_text for phrase in (
+                "wrong product", "wrong item", "incorrect product", "incorrect item",
+                "received a different product", "received a different item",
+                "received a wrong product", "got a wrong product", "sent the wrong product",
+                "not the product i ordered", "not what i ordered", "not what i had ordered",
+                "this is not my product", "this is not my order", "different from what i ordered"
+            ))
+        )
         reference_product_check["expected_category"] = expected_product_category
         reference_product_check["corroborated_category_mismatch"] = corroborated_category_mismatch
         reference_product_check["mismatch_frame_count"] = max(
@@ -988,7 +993,7 @@ class DecisionMatrixEngine:
                 errors=processing_errors
             )
 
-        if corroborated_product_mismatch:
+        if corroborated_product_mismatch and not wrong_product_reported:
             return cls._build_video_decision_payload(
                 decision="AUTO_REJECT",
                 status="auto_rejected",

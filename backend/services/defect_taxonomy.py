@@ -43,7 +43,13 @@ VISUAL_KEYWORDS = {
     DamageCode.LIQUID_STAIN: ["leak", "leaking", "spill", "stained", "liquid damage", "water ingress"],
     DamageCode.BURNT_SURFACE: ["burnt", "burn mark", "charred", "melted"],
     DamageCode.MISSING_COMPONENT: ["missing", "box empty", "missing cable", "missing accessory", "missing charger"],
-    DamageCode.WRONG_ITEM: ["wrong item", "different product", "wrong color", "wrong model", "sent wrong"],
+    DamageCode.WRONG_ITEM: [
+        "wrong product", "wrong item", "received the wrong", "received wrong",
+        "received a wrong product", "got a wrong product", "sent the wrong product",
+        "different product", "different item", "incorrect product", "incorrect item",
+        "not the product i ordered", "not what i ordered", "not what i had ordered",
+        "this is not my product", "this is not my order", "wrong color", "wrong model", "sent wrong"
+    ],
     DamageCode.EXPIRED_FOOD: ["expired", "past expiry", "mold", "mould", "fungus"],
     DamageCode.STALE_RANCID: ["stale", "rancid", "spoiled", "smells bad", "bad taste"]
 }
@@ -69,6 +75,14 @@ class DefectTaxonomy:
         # Check visual keywords first
         for code, keywords in VISUAL_KEYWORDS.items():
             if any(kw in text for kw in keywords):
+                if code == DamageCode.WRONG_ITEM:
+                    return {
+                        "claim_type": ClaimType.VISUAL.value,
+                        "damage_code": code.value,
+                        "requires_photo": True,
+                        "confidence": "high",
+                        "description": "Wrong product reported; compare the received item with the order reference"
+                    }
                 return {
                     "claim_type": ClaimType.VISUAL.value,
                     "damage_code": code.value,

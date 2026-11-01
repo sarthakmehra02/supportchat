@@ -9,15 +9,17 @@ import os
 import time
 import json
 import base64
+import datetime
 import httpx
 from typing import Dict, Any, Optional, Literal
 from pydantic import BaseModel, Field, ValidationError
 from backend.config import settings
 from backend.db.supabase_client import db_manager
+from backend.services.defect_taxonomy import defect_taxonomy
 
 class VLMVerificationOutput(BaseModel):
     product_match: Literal["YES", "NO", "UNKNOWN"] = Field(..., description="Does image depict the purchased product?")
-    defect_verified: Literal["YES", "NO", "UNKNOWN"] = Field(..., description="Is the physical defect visible on the product?")
+    defect_verified: Literal["YES", "NO", "UNKNOWN"] = Field(..., description="Is the reported issue visually verified in the customer evidence?")
     manipulation_detected: Literal["YES", "NO", "UNKNOWN"] = Field(..., description="Are there signs of AI generation or Photoshop editing?")
     confidence: Literal["high", "medium", "low"] = Field("medium", description="Confidence level")
     reasoning: str = Field(..., description="Forensic observation summary")
@@ -63,6 +65,30 @@ class VisionService:
             b64 = base64.b64encode(image_bytes).decode("utf-8")
             return f"data:{content_type};base64,{b64}"
 
+    @staticmethod
+    def _issue_specific_guidance(defect_description: str) -> str:
+        damage_code = defect_taxonomy.classify(defect_description).get("damage_code")
+        if damage_code == "EXPIRED_FOOD":
+            today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+            return (
+                "For an expired-food report, inspect the packaging in the customer's evidence for a legible printed EXP, "
+                "use-by, or best-before date. Compare that printed date with today's date " + today + ". "
+                "Answer defect_verified YES only if the full date is readable and is earlier than today; "
+                "answer NO only if a readable date is today or later; otherwise answer UNKNOWN. "
+                "State the date actually read in reasoning. Do not infer expiry from appearance, age, or claim text.\n"
+            )
+        if damage_code == "STALE_RANCID":
+            return (
+                "For a stale or rancid food report, do not claim to verify smell or taste from a video. "
+                "Use YES only for clear visible spoilage such as mold; otherwise use UNKNOWN.\n"
+            )
+        if damage_code == "WRONG_ITEM":
+            return (
+                "For a wrong-item report, assess item mismatch using product_match and the catalog reference. "
+                "Do not treat an identity mismatch alone as physical damage; set defect_verified to UNKNOWN.\n"
+            )
+        return ""
+
     @classmethod
     def analyze_image(
         cls,
@@ -84,7 +110,7 @@ class VisionService:
         api_key = api_key.strip("'\"")
 
         model = settings.VISION_MODEL or "meta/llama-3.2-11b-vision-instruct"
-        prompt_version = "v5_paired_catalog_required_product_description"
+        prompt_version = "v6_issue_specific_paired_catalog_verification"
 
         # Prepare image URL
         image_data_url = None
@@ -116,10 +142,11 @@ class VisionService:
             "Then compare it to the catalog reference photo and judge the specific product/model, not merely the category. "
             "If you cannot distinguish the exact model, product_match may be UNKNOWN, but detected_product must still name the visible object/category whenever recognizable. "
             "Do not set detected_product to null merely because product_match is UNKNOWN.\n"
-            "2. Physical condition: assess only damage directly visible in the customer's evidence image; the catalog photo is for identity only. "
-            "Do not use the customer's words as evidence. A normal pivot, swivel, folded position, or partially hidden joint is not proof of damage. "
-            "Use YES only for clearly visible physical damage; use NO if the reported part is clearly visible and intact; otherwise use UNKNOWN.\n"
-            "3. Digital manipulation: report visible signs of synthetic generation or editing; uncertainty is UNKNOWN.\n\n"
+            "2. Reported issue verification: inspect the customer's evidence only; the catalog photo is for identity and is not proof of a defect. "
+            "Do not use the customer's words as evidence. For physical damage, a normal pivot, swivel, folded position, or partially hidden joint is not proof. "
+            "Use YES only for clearly visible damage; use NO if the reported part is clearly visible and intact; otherwise use UNKNOWN.\n"
+            + cls._issue_specific_guidance(defect_description)
+            + "3. Digital manipulation: report visible signs of synthetic generation or editing; uncertainty is UNKNOWN.\n\n"
             "Respond ONLY with a single JSON object in this format:\n"
             "{\n"
             '  "product_match": "YES" | "NO" | "UNKNOWN",\n'

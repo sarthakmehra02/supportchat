@@ -31,6 +31,37 @@ def closed_claim_status(state: Dict[str, Any]) -> Optional[str]:
     return status if status in CLOSED_CLAIM_STATUSES else None
 
 
+def _issue_evidence_request(damage_code: str) -> str:
+    requests = {
+        "WRONG_ITEM": "Please upload a clear video or photo showing the item you received and its label or packaging, so we can compare it with your order.",
+        "EXPIRED_FOOD": "Please upload a clear video or photo of the package and its printed expiry, use-by, or best-before date.",
+        "STALE_RANCID": "Please upload a clear photo or video showing any visible spoilage. Smell or taste alone cannot be confirmed from an image.",
+        "BROKEN_PART": "Please show the broken part and where it connects to the product in a clear video or photo.",
+        "PHYSICAL_CRACK": "Please show the crack clearly in a photo or short video, including enough of the product to identify where it is.",
+        "SHATTERED_SCREEN": "Please show the screen damage clearly in a photo or short video.",
+        "MISSING_COMPONENT": "Please show the item and the missing component or included-items list in a clear photo or video."
+    }
+    return requests.get(
+        damage_code,
+        "Please upload a clear video (≤6s) or photo that shows the reported issue.",
+    )
+
+
+def _verified_issue_finding(damage_code: str) -> str:
+    findings = {
+        "EXPIRED_FOOD": "a readable expiry, use-by, or best-before date that had passed",
+        "STALE_RANCID": "visible signs of spoilage on the product",
+        "BROKEN_PART": "the reported broken part",
+        "PHYSICAL_CRACK": "the reported crack in the product",
+        "SHATTERED_SCREEN": "the reported screen damage",
+        "TEAR_FABRIC": "the reported tear in the material",
+        "LIQUID_STAIN": "the reported liquid damage or stain",
+        "BURNT_SURFACE": "the reported burn or melt damage",
+        "MISSING_COMPONENT": "the reported missing component",
+    }
+    return findings.get(damage_code, "the reported issue")
+
+
 class ChatFSM:
     """Finite State Machine orchestrating customer claim chat sessions."""
 
@@ -394,7 +425,7 @@ class ChatFSM:
                 state["current_state"] = next_state
                 bot_reply = (
                     f"Thank you for reporting this issue ({tax.get('description', 'Defect identified')}). "
-                    f"To verify your claim, please upload a clear video (≤6s) or photo of the product defect using the uploader below."
+                    f"{_issue_evidence_request(tax.get('damage_code', 'UNKNOWN'))}"
                 )
 
                 # Persist claim in database immediately so it shows in Customer Claims & Agent Portal
@@ -680,8 +711,16 @@ class ChatFSM:
                     "is not connected yet, so no payment has been issued."
                 )
             else:
-                resolution_text = "Claim auto-approved after all required evidence and policy checks passed. No payment has been issued."
-                bot_message = "Your claim passed the automatic approval checks. Refund processing is not connected yet, so no payment has been issued."
+                damage_code = (eval_res.get("taxonomy") or {}).get("damage_code", "UNKNOWN")
+                verified_finding = _verified_issue_finding(damage_code)
+                resolution_text = (
+                    f"Claim auto-approved: video evidence verified {verified_finding}. "
+                    "No payment has been issued."
+                )
+                bot_message = (
+                    f"Your claim was approved because the video evidence verified {verified_finding}. "
+                    "Refund processing is not connected yet, so no payment has been issued."
+                )
             next_state = "RESOLUTION"
         elif fraud_status == "auto_rejected":
             reason_codes = eval_res.get("reason_codes", [])
@@ -697,8 +736,21 @@ class ChatFSM:
                 resolution_text = "Claim auto-rejected: Product shown in video does not match the purchased item across multiple angles."
                 bot_message = "Your claim was declined because the item shown across the uploaded video angles does not match the product in your order."
             elif "CLEAR_EVIDENCE_DEFECT_NOT_PRESENT" in reason_codes:
-                resolution_text = "Claim declined because clear video evidence did not show the reported defect. No payment has been issued."
-                bot_message = "The video evidence did not show the reported defect, so the claim was not approved. No payment has been issued."
+                damage_code = (eval_res.get("taxonomy") or {}).get("damage_code", "UNKNOWN")
+                if damage_code == "EXPIRED_FOOD":
+                    not_verified = "a readable expiry, use-by, or best-before date that had passed"
+                elif damage_code == "STALE_RANCID":
+                    not_verified = "clear visible signs of spoilage"
+                else:
+                    not_verified = _verified_issue_finding(damage_code)
+                resolution_text = (
+                    f"Claim declined because the video did not clearly show {not_verified}. "
+                    "No payment has been issued."
+                )
+                bot_message = (
+                    f"The video did not clearly show {not_verified}, so we could not verify the reported issue. "
+                    "The claim was not approved. No payment has been issued."
+                )
             elif "HIGH_CONFIDENCE_AI_GENERATED" in reason_codes:
                 resolution_text = "Claim auto-rejected: Video evidence exhibits high indicators of synthetic generation or manipulation."
                 bot_message = "Your claim was declined because the submitted video evidence contains high indicators of digital alteration or synthetic generation."
@@ -712,9 +764,11 @@ class ChatFSM:
             next_state = "ESCALATED"
             state["mode"] = "human"
             resolution_text = "Claim routed to specialist for manual video inspection."
+            damage_code = (eval_res.get("taxonomy") or {}).get("damage_code", "UNKNOWN")
+            issue_finding = _verified_issue_finding(damage_code)
             bot_message = (
                 f"Thank you for uploading {len(video_payloads)} video evidence file(s). "
-                "Your video evidence has been received and your case has been queued for specialist review. "
+                f"We could not confidently verify {issue_finding} from the video, so your evidence has been queued for specialist review. "
                 "This is not a live agent chat."
             )
 
