@@ -11,7 +11,7 @@ import { VideoEvidenceSection } from '../components/VideoEvidenceSection';
 import { Header } from '../components/common/Header';
 import {
     ShieldCheck, AlertTriangle, CheckCircle2, XCircle, RefreshCw,
-    User, Mail, ShoppingBag, FileText, Check, X, Send, Lock, Unlock, Trash2
+    User, Mail, ShoppingBag, FileText, Check, X, Send, Lock, Unlock
 } from 'lucide-react';
 
 export const AgentPortal = () => {
@@ -236,23 +236,6 @@ export const AgentPortal = () => {
         }
     };
 
-
-    const handleResetQueue = async () => {
-        if (!window.confirm("Permanently clear all claim history, evidence records, and chat sessions? Orders will be preserved. This cannot be undone.")) return;
-        try {
-            setIsLoading(true);
-            await api.resetClaimsQueue();
-            setSelectedClaim(null);
-            setClaimContext(null);
-            await fetchClaims(filterStatus);
-        } catch (err) {
-            console.error("Reset queue error:", err);
-            alert("Failed to reset claims queue.");
-        } finally {
-            setIsLoading(false);
-        }
-    };
-
     const FILTER_TABS = ['flagged', 'all', 'approved', 'rejected'];
     const claimClosed = isClaimClosed(selectedClaim?.status);
     const closedClaim = claimContext?.claim || selectedClaim;
@@ -278,16 +261,6 @@ export const AgentPortal = () => {
                         <div className="flex items-center justify-between">
                             <span className="text-xs font-medium text-ink">Verification Queue</span>
                             <div className="flex items-center gap-1.5">
-                                <button
-                                    onClick={handleResetQueue}
-                                    disabled={isLoading}
-                                    className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] text-red-700 hover:bg-red-50 disabled:opacity-50"
-                                    title="Clear all claim history while the backend is running"
-                                    aria-label="Clear claim history"
-                                >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    Clear history
-                                </button>
                                 <button
                                     onClick={() => fetchClaims(filterStatus)}
                                     className="p-1 rounded text-slate hover:text-ink hover:bg-slate-hover transition-colors"

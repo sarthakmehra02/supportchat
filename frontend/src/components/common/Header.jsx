@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { api } from '../../services/api';
 import { 
-    FileCheck2, Bell, LogOut, ChevronDown, CheckCircle2
+    FileCheck2, Bell, LogOut, ChevronDown, CheckCircle2, Trash2
 } from 'lucide-react';
 
 export const Header = () => {
@@ -11,10 +12,29 @@ export const Header = () => {
     const location = useLocation();
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [notificationsOpen, setNotificationsOpen] = useState(false);
+    const [isClearingHistory, setIsClearingHistory] = useState(false);
 
     const handleLogout = async () => {
         await logout();
         navigate('/login');
+    };
+
+    const handleClearClaimHistory = async () => {
+        const confirmed = window.confirm(
+            'Permanently clear all claim history, evidence records, and chat sessions? Orders will be preserved. This cannot be undone.'
+        );
+        if (!confirmed || isClearingHistory) return;
+
+        setIsClearingHistory(true);
+        try {
+            await api.resetClaimsQueue();
+            setDropdownOpen(false);
+            window.alert('Claim history and chat sessions cleared. Orders were preserved.');
+        } catch (error) {
+            window.alert(error.message || 'Could not clear claim history.');
+        } finally {
+            setIsClearingHistory(false);
+        }
     };
 
     const isActive = (path) => location.pathname === path;
@@ -164,11 +184,21 @@ export const Header = () => {
                         </button>
 
                         {dropdownOpen && (
-                            <div className="absolute right-0 mt-2 w-52 bg-surface border border-slate-border rounded-lg shadow-lg py-1 z-50">
+                            <div className="absolute right-0 mt-2 w-60 bg-surface border border-slate-border rounded-lg shadow-lg py-1 z-50">
                                 <div className="px-3 py-2 border-b border-slate-border">
                                     <p className="text-xs font-semibold text-ink truncate">{profile?.full_name || 'Staff'}</p>
                                     <p className="text-[11px] text-slate truncate mt-0.5">{user?.email}</p>
                                 </div>
+                                {role === 'admin' && (
+                                    <button
+                                        onClick={handleClearClaimHistory}
+                                        disabled={isClearingHistory}
+                                        className="w-full text-left px-3 py-2 text-xs text-status-rejected hover:bg-red-50 flex items-center gap-2 transition-colors font-medium disabled:opacity-60"
+                                    >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        {isClearingHistory ? 'Clearing claim history…' : 'Clear claim history'}
+                                    </button>
+                                )}
                                 <button
                                     onClick={handleLogout}
                                     className="w-full text-left px-3 py-2 text-xs text-status-rejected hover:bg-red-50 flex items-center gap-2 transition-colors font-medium"

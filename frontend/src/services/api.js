@@ -222,7 +222,10 @@ export const api = {
         const res = await authenticatedFetch(`${API_BASE}/agent/reset-queue`, {
             method: 'POST',
         });
-        if (!res.ok) throw new Error('Failed to reset claims queue');
+        if (!res.ok) {
+            const error = await res.json().catch(() => ({}));
+            throw new Error(error.detail || 'Failed to clear claim history.');
+        }
         return res.json();
     },
 
