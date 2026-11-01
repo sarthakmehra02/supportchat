@@ -13,7 +13,7 @@ import time
 import datetime
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional, Tuple
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from backend.serialization import json_safe
 
 TASK_REGISTRY: Dict[str, Dict[str, Any]] = {}
@@ -21,7 +21,15 @@ SESSION_TASK_MAP: Dict[str, str] = {}
 _LOCK = Lock()
 
 # Worker pool with controlled concurrency
-_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="video_proc_worker")
+# Render's free instance has 512 MiB. Video decoding and vision requests are
+# memory intensive, so process one job at a time and allow only one queued job.
+_MAX_VIDEO_TASKS = 2
+_TASK_SLOTS = BoundedSemaphore(_MAX_VIDEO_TASKS)
+_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video_proc_worker")
+
+
+class VideoTaskQueueFull(Exception):
+    """Raised when this instance is already processing and queueing video work."""
 
 class VideoTaskRunner:
     @staticmethod
@@ -36,6 +44,9 @@ class VideoTaskRunner:
         If sync=True, executes synchronously (useful for automated testing scripts).
         Otherwise queues execution in background thread pool.
         """
+        if not _TASK_SLOTS.acquire(blocking=False):
+            raise VideoTaskQueueFull("Video verification is busy. Please retry in a minute.")
+
         task_id = f"task_vid_{uuid.uuid4().hex[:12]}"
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -57,13 +68,22 @@ class VideoTaskRunner:
             TASK_REGISTRY[task_id] = task_data
             SESSION_TASK_MAP[session_id] = task_id
 
-        if sync:
-            VideoTaskRunner._execute_task_pipeline(task_id, session_id, video_payloads, image_bytes)
-        else:
-            _EXECUTOR.submit(
-                VideoTaskRunner._execute_task_pipeline,
-                task_id, session_id, video_payloads, image_bytes
-            )
+        try:
+            if sync:
+                try:
+                    VideoTaskRunner._execute_task_pipeline(task_id, session_id, video_payloads, image_bytes)
+                finally:
+                    _TASK_SLOTS.release()
+            else:
+                _EXECUTOR.submit(
+                    VideoTaskRunner._execute_task_pipeline,
+                    task_id, session_id, video_payloads, image_bytes
+                )
+        except Exception:
+            # Do not leak capacity if executor submission itself fails.
+            if not sync:
+                _TASK_SLOTS.release()
+            raise
 
         return task_data
 
@@ -146,6 +166,8 @@ class VideoTaskRunner:
                 f"Video analysis processing error: {e}", 100,
                 error=str(e)
             )
+        finally:
+            _TASK_SLOTS.release()
 
     @staticmethod
     def get_task_status(task_id: str) -> Optional[Dict[str, Any]]:

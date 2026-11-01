@@ -282,7 +282,7 @@ export const ReturnClaimModal = ({
                 ...prev,
                 {
                     sender: 'bot',
-                    text: `Video submission rejected: ${err.message || "Please check file format and duration."}`,
+                    text: `Video submission could not be processed: ${err.message || "Please check the file format and duration, then retry."}`,
                     timestamp: new Date().toISOString()
                 }
             ]);

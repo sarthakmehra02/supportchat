@@ -22,9 +22,10 @@ from backend.services.video_processing import (
     MAX_VIDEOS_PER_CLAIM,
     MAX_VIDEO_DURATION_SECONDS,
     MAX_CLAIM_TOTAL_DURATION_SECONDS,
-    MAX_VIDEO_FILE_SIZE_BYTES
+    MAX_VIDEO_FILE_SIZE_BYTES,
+    MAX_BATCH_FILE_SIZE_BYTES
 )
-from backend.services.video_task_runner import video_task_runner
+from backend.services.video_task_runner import video_task_runner, VideoTaskQueueFull
 from backend.auth.deps import get_current_user, require_role
 from backend.config import settings
 from typing import List
@@ -263,6 +264,14 @@ def upload_video(
         total_duration += val_res.duration
         video_payloads.append((file_bytes, val_res.filename))
 
+    total_upload_bytes = sum(len(video_bytes) for video_bytes, _ in video_payloads)
+    if total_upload_bytes > MAX_BATCH_FILE_SIZE_BYTES:
+        mb = total_upload_bytes / (1024 * 1024)
+        raise HTTPException(
+            status_code=413,
+            detail=f"Total video upload size ({mb:.1f}MB) exceeds the {MAX_BATCH_FILE_SIZE_BYTES // (1024*1024)}MB limit."
+        )
+
     # 4. Total claim duration check
     if total_duration > (MAX_CLAIM_TOTAL_DURATION_SECONDS + 0.15):
         raise HTTPException(
@@ -289,11 +298,14 @@ def upload_video(
             raise HTTPException(status_code=400, detail=res["error"])
         return res
 
-    task_data = video_task_runner.create_task(
-        session_id=session_id,
-        video_payloads=video_payloads,
-        sync=False
-    )
+    try:
+        task_data = video_task_runner.create_task(
+            session_id=session_id,
+            video_payloads=video_payloads,
+            sync=False
+        )
+    except VideoTaskQueueFull as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     return {
         "session_id": session_id,

@@ -43,6 +43,7 @@ MAX_CLAIM_TOTAL_DURATION_SECONDS = 18.0
 MAX_VIDEOS_PER_CLAIM = 3
 MAX_VIDEO_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB per video
 MAX_BATCH_FILE_SIZE_BYTES = 60 * 1024 * 1024  # 60 MB total per upload
+MAX_ANALYSIS_FRAME_DIMENSION = 1600
 
 # Evidence is retained in private cloud storage, never a local uploads folder.
 
@@ -411,11 +412,17 @@ class VideoProcessingService:
             if not success or bgr_frame is None:
                 continue
 
-            h, w = bgr_frame.shape[:2]
+            source_h, source_w = bgr_frame.shape[:2]
+            h, w = source_h, source_w
+            longest_edge = max(w, h)
+            if longest_edge > MAX_ANALYSIS_FRAME_DIMENSION:
+                scale = MAX_ANALYSIS_FRAME_DIMENSION / float(longest_edge)
+                analysis_size = (max(1, round(w * scale)), max(1, round(h * scale)))
+                bgr_frame = cv2.resize(bgr_frame, analysis_size, interpolation=cv2.INTER_AREA)
 
             # Compute quality indicators (Blur via Laplacian variance & luminance)
             gray = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2GRAY)
-            blur_variance = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            blur_variance = float(cv2.Laplacian(gray, cv2.CV_32F).var())
             brightness = float(np.mean(gray))
 
             is_blurry = blur_variance < BLUR_THRESHOLD
@@ -450,8 +457,8 @@ class VideoProcessingService:
                 frame_index=idx,
                 timestamp=round(ts, 2),
                 original_filename=original_filename,
-                width=w,
-                height=h,
+                width=source_w,
+                height=source_h,
                 blur_score=round(blur_variance, 2),
                 brightness=round(brightness, 1),
                 is_blurry=is_blurry,
@@ -464,6 +471,10 @@ class VideoProcessingService:
                 preview_url=frame_storage_url
             )
             frames.append(frame_obj)
+            # Drop full-resolution decode and intermediate image buffers before
+            # seeking to the next timestamp; only the compressed evidence JPEG
+            # remains attached to the frame record.
+            del bgr_frame, gray, rgb_frame, pil_img, enc_buf
 
         cap.release()
         return frames
