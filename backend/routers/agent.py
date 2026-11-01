@@ -10,6 +10,7 @@ from scripts.seed import PRODUCTS_CATALOG
 from backend.services.video_metadata import enrich_existing_video_metadata
 from backend.services.catalog_images import catalog_image_url
 from backend.services.chat_fsm import CLOSED_CLAIM_STATUSES
+from backend.services.video_task_runner import VideoTaskQueueFull, video_task_runner
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Portal"], dependencies=[Depends(require_role(['agent', 'admin']))])
 
@@ -413,8 +414,17 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
 @router.post("/reset-queue")
 def reset_claims_queue():
     """Wipes all claims, locks, and active sessions for a clean fresh start."""
-    CLAIM_LOCKS.clear()
-    session_store.memory_store.clear()
-    db_manager.clear_all_claims()
-    return {"status": "success", "message": "Queue, locks, and active sessions successfully reset."}
+    try:
+        with video_task_runner.claims_reset_guard():
+            # Clear durable sessions as well as the in-process cache; otherwise
+            # a later customer request could resume an old claim conversation.
+            session_store.clear_all_sessions()
+            db_manager.clear_all_claims()
+            CLAIM_LOCKS.clear()
+    except VideoTaskQueueFull as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "status": "success",
+        "message": "Claim history, evidence records, chat sessions, locks, and completed video tasks cleared. Orders were preserved."
+    }
 

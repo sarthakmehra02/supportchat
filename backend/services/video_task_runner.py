@@ -11,8 +11,9 @@ Manages asynchronous processing of video evidence batches:
 import uuid
 import time
 import datetime
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, Iterator, List, Optional, Tuple
 from threading import BoundedSemaphore, Lock
 from backend.serialization import json_safe
 
@@ -34,6 +35,22 @@ class VideoTaskQueueFull(Exception):
     """Raised when this instance is already processing and queueing video work."""
 
 class VideoTaskRunner:
+    @staticmethod
+    @contextmanager
+    def claims_reset_guard() -> Iterator[None]:
+        """Prevent video work from recreating a claim during a live queue reset."""
+        if not _TASK_SLOTS.acquire(blocking=False):
+            raise VideoTaskQueueFull(
+                "A video verification is still running. Wait for it to finish before clearing claim history."
+            )
+        try:
+            yield
+            with _LOCK:
+                TASK_REGISTRY.clear()
+                SESSION_TASK_MAP.clear()
+        finally:
+            _TASK_SLOTS.release()
+
     @staticmethod
     def create_task(
         session_id: str,
