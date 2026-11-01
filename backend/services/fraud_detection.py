@@ -779,6 +779,24 @@ class DecisionMatrixEngine:
             if assessment.get("frame_id")
         }
         corroborated_category_mismatch = len(unique_mismatch_frame_ids) >= 2
+        reference_frame_assessments = reference_product_check["frame_assessments"]
+        no_match_frame_ids = {
+            assessment.get("frame_id") for assessment in reference_frame_assessments
+            if assessment.get("frame_id")
+            and assessment.get("product_match") == "NO"
+            and assessment.get("confidence") in {"medium", "high"}
+        }
+        yes_match_frame_ids = {
+            assessment.get("frame_id") for assessment in reference_frame_assessments
+            if assessment.get("frame_id")
+            and assessment.get("product_match") == "YES"
+            and assessment.get("confidence") in {"medium", "high"}
+        }
+        required_identity_votes = max(2, len(reference_frame_assessments) // 2 + 1)
+        corroborated_vlm_identity_mismatch = (
+            len(no_match_frame_ids) >= required_identity_votes
+            and len(no_match_frame_ids) > len(yes_match_frame_ids)
+        )
         normalized_claim_text = (defect_description or "").casefold()
         wrong_product_reported = any(phrase in normalized_claim_text for phrase in (
             "wrong product", "wrong item", "incorrect product", "incorrect item",
@@ -787,14 +805,23 @@ class DecisionMatrixEngine:
         ))
         reference_product_check["expected_category"] = expected_product_category
         reference_product_check["corroborated_category_mismatch"] = corroborated_category_mismatch
-        reference_product_check["mismatch_frame_count"] = len(unique_mismatch_frame_ids)
+        reference_product_check["mismatch_frame_count"] = max(
+            len(unique_mismatch_frame_ids), len(no_match_frame_ids)
+        )
         reference_product_check["wrong_product_reported"] = wrong_product_reported
-        if corroborated_category_mismatch:
+        corroborated_product_mismatch = (
+            corroborated_category_mismatch or corroborated_vlm_identity_mismatch
+        )
+        if corroborated_product_mismatch:
             reference_product_check["product_match"] = "NO"
-            reference_product_check["mismatch_basis"] = "corroborated_product_category_mismatch"
-            reference_product_check["detected_mismatch_categories"] = sorted({
-                assessment["detected_category"] for assessment in recognized_mismatch_frames
-            })
+            reference_product_check["mismatch_basis"] = (
+                "corroborated_product_category_mismatch"
+                if corroborated_category_mismatch else "corroborated_vlm_mismatch"
+            )
+            if corroborated_category_mismatch:
+                reference_product_check["detected_mismatch_categories"] = sorted({
+                    assessment["detected_category"] for assessment in recognized_mismatch_frames
+                })
 
         prod_identity_res["catalog_reference_check"] = reference_product_check
         prod_identity_res["catalog_reference_image_provided"] = bool(catalog_reference_image)
@@ -819,12 +846,13 @@ class DecisionMatrixEngine:
                 reason_codes[:] = [code for code in reason_codes if code != "PRODUCT_IDENTITY_UNKNOWN"]
         if model_product_match == "NO" and "CATALOG_IDENTITY_MISMATCH" not in reason_codes:
             reason_codes.append("CATALOG_IDENTITY_MISMATCH")
-            weighted_fraud_score += 55
+            if not wrong_product_reported:
+                weighted_fraud_score += 55
         elif model_product_match == "UNKNOWN" and "PRODUCT_IDENTITY_UNKNOWN" not in reason_codes:
             reason_codes.append("PRODUCT_IDENTITY_UNKNOWN")
             weighted_fraud_score += 15
 
-        if corroborated_category_mismatch:
+        if corroborated_product_mismatch:
             prod_identity_res["match"] = False
             prod_identity_res["confidence"] = "high"
             reason_codes[:] = [code for code in reason_codes if code != "PRODUCT_IDENTITY_UNKNOWN"]
@@ -832,30 +860,25 @@ class DecisionMatrixEngine:
                 reason_codes.append("CATALOG_IDENTITY_MISMATCH")
                 if not wrong_product_reported:
                     weighted_fraud_score += 55
-            mismatch_note = (
-                f"The video shows a different product category from the purchased item in "
-                f"{len(unique_mismatch_frame_ids)} sampled frames "
-                f"({expected_product_category} ordered; "
-                f"{', '.join(sorted({a['detected_category'] for a in recognized_mismatch_frames}))} shown)."
-            )
+            if corroborated_category_mismatch:
+                mismatch_note = (
+                    f"The video shows a different product category from the purchased item in "
+                    f"{len(unique_mismatch_frame_ids)} sampled frames "
+                    f"({expected_product_category} ordered; "
+                    f"{', '.join(sorted({a['detected_category'] for a in recognized_mismatch_frames}))} shown)."
+                )
+            else:
+                mismatch_note = (
+                    f"The paired catalog comparison found a product mismatch across "
+                    f"{len(no_match_frame_ids)} sampled frames."
+                )
             flags.append(mismatch_note)
             if wrong_product_reported:
                 reason_codes.append("WRONG_PRODUCT_REPORTED")
                 flags.append("The customer reported receiving the wrong product; the video corroborates that report.")
 
-        early_frame_count = len(vlm_results)
-        early_identity_mismatch_votes = sum(
-            result.get("raw_decision", {}).get("product_match") == "NO"
-            and result.get("raw_decision", {}).get("confidence") == "high"
-            for result in vlm_results
-        )
-        corroborated_vlm_identity_mismatch = (
-            early_frame_count >= 3
-            and early_identity_mismatch_votes == early_frame_count
-            and prod_identity_res.get("match") is False
-        )
         confirmed_wrong_product_claim = wrong_product_reported and (
-            corroborated_category_mismatch or corroborated_vlm_identity_mismatch
+            corroborated_product_mismatch
         )
         if confirmed_wrong_product_claim:
             if "WRONG_PRODUCT_REPORTED" not in reason_codes:
@@ -964,14 +987,14 @@ class DecisionMatrixEngine:
                 errors=processing_errors
             )
 
-        if corroborated_category_mismatch:
+        if corroborated_product_mismatch:
             return cls._build_video_decision_payload(
                 decision="AUTO_REJECT",
                 status="auto_rejected",
                 fraud_score=max(85, final_fraud_score),
                 confidence="high",
                 reason_codes=list(dict.fromkeys(reason_codes)),
-                flags=flags + ["Claim rejected: sampled evidence consistently shows a different product category, and the customer did not report receiving the wrong item."],
+                flags=flags + ["Claim rejected: the paired catalog comparison found a corroborated product mismatch, and the customer did not report receiving the wrong item."],
                 policy_res=policy_res,
                 taxonomy_res=taxonomy_res,
                 product_id_res=prod_identity_res,
