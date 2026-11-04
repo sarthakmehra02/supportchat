@@ -108,6 +108,9 @@ export const CustomerOrders = ({ defaultTab = 'orders' }) => {
             setClaims(sortedClaims);
         } catch (err) {
             console.warn('Failed to load claims:', err);
+            // Do not keep showing a claim status from an older successful
+            // response after the claims service fails or the claim is deleted.
+            setClaims([]);
         } finally {
             setLoading(false);
         }

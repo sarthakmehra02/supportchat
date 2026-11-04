@@ -364,6 +364,7 @@ class DatabaseManager:
         Supports both Supabase query and memory synchronization.
         """
         claims_list = []
+        database_query_succeeded = False
         if self.client:
             try:
                 query = self.client.table("claims").select("*")
@@ -378,14 +379,28 @@ class DatabaseManager:
                         query = query.eq("status", status)
 
                 res = query.order("created_at", desc=True).execute()
+                database_query_succeeded = True
                 for row in (res.data or []):
                     c = self._normalize_claim_row(row)
                     claims_list.append(c)
                     self._memory_claims[c["id"]] = c
+                # A successful unfiltered DB read is authoritative. Prune stale
+                # in-process entries so deleted claims cannot reappear later.
+                if not status or status == "all":
+                    self._memory_claims = {c["id"]: c for c in claims_list}
             except Exception as e:
                 print(f"[DB] Error querying claims from Supabase: {e}")
 
-        # Merge in-memory claims that match status filter
+        # Supabase is authoritative whenever it answered successfully. Keep
+        # memory-only claims solely as an offline/error fallback.
+        if database_query_succeeded:
+            claims_list.sort(
+                key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""),
+                reverse=True,
+            )
+            return claims_list
+
+        # Merge in-memory claims only when the database is unavailable.
         all_known = list(self._memory_claims.values())
         if status and status != "all":
             if status in ["flagged", "in_review"]:
@@ -421,9 +436,6 @@ class DatabaseManager:
 
     def get_claim(self, claim_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve single claim by ID."""
-        if claim_id in self._memory_claims:
-            return self._memory_claims[claim_id]
-
         if self.client:
             try:
                 key = "id" if self._is_valid_uuid(claim_id) else "claim_number"
@@ -432,9 +444,16 @@ class DatabaseManager:
                     c = self._normalize_claim_row(res.data[0])
                     self._memory_claims[c["id"]] = c
                     return c
+                # A successful lookup with no row means the claim was deleted.
+                # Evict both the supplied key and any cached canonical-ID match.
+                self._memory_claims.pop(claim_id, None)
+                for cached_id, cached_claim in list(self._memory_claims.items()):
+                    if cached_claim.get("claim_number") == claim_id:
+                        self._memory_claims.pop(cached_id, None)
+                return None
             except Exception as e:
                 print(f"[DB] Error fetching claim {claim_id}: {e}")
-        return None
+        return self._memory_claims.get(claim_id)
 
     def create_claim(self, claim_data: Dict[str, Any]) -> Dict[str, Any]:
         """Create a new claim record."""
