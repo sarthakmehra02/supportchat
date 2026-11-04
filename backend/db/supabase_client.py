@@ -436,6 +436,11 @@ class DatabaseManager:
 
     def get_claim(self, claim_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve single claim by ID."""
+        # Demo and isolated feature-test claims can use synthetic IDs that are
+        # intentionally not persisted to the UUID-backed Supabase schema.
+        if not self._is_valid_uuid(claim_id) and claim_id in self._memory_claims:
+            return self._memory_claims[claim_id]
+
         if self.client:
             try:
                 key = "id" if self._is_valid_uuid(claim_id) else "claim_number"
