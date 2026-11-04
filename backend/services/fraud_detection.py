@@ -353,7 +353,7 @@ class DecisionMatrixEngine:
             and sightengine_res.get("success")
             and se_pct < 30
             and call_c == "NO"
-            and policy_res.get("all_passed", False)
+            and policy_res.get("all_non_amount_checks_passed", policy_res.get("all_passed", False))
         )
         if clear_product_mismatch:
             reason_codes.append("CORROBORATED_CATALOG_PRODUCT_MISMATCH")
@@ -378,7 +378,7 @@ class DecisionMatrixEngine:
             and sightengine_res.get("success")
             and se_pct < 30
             and call_c == "NO"
-            and policy_res.get("all_passed", False)
+            and policy_res.get("all_non_amount_checks_passed", policy_res.get("all_passed", False))
         )
         if clear_no_defect:
             reason_codes.append("CLEAR_EVIDENCE_DEFECT_NOT_PRESENT")
@@ -1036,7 +1036,7 @@ class DecisionMatrixEngine:
 
         # Auto-approve a wrong-item allegation only when the customer reports it
         # and at least two distinct sampled frames corroborate another category.
-        if confirmed_wrong_product_claim:
+        if confirmed_wrong_product_claim and policy_res.get("within_refund_limit", False):
             return cls._build_video_decision_payload(
                 decision="AUTO_APPROVE",
                 status="auto_approved",
@@ -1109,7 +1109,7 @@ class DecisionMatrixEngine:
             and max(ai_frame_scores) < 30
             and evidence_confidence == "high"
             and not temporal_anomalies
-            and policy_res.get("all_passed", False)
+            and policy_res.get("all_non_amount_checks_passed", policy_res.get("all_passed", False))
         )
 
         if clear_no_defect:
@@ -1199,7 +1199,7 @@ class DecisionMatrixEngine:
             and max(ai_frame_scores) < 30
             and evidence_confidence == "high"
             and not temporal_anomalies
-            and policy_res.get("all_passed", False)
+            and policy_res.get("all_non_amount_checks_passed", policy_res.get("all_passed", False))
             and final_fraud_score <= auto_approve_max_score
             and prod_identity_res.get("match") is True
         )

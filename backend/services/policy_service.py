@@ -88,6 +88,8 @@ class PolicyEngine:
                 results['days_since_purchase'] = None
                 results['max_allowed_days'] = max_days
                 results['valid_defect'] = False
+                results['all_non_amount_checks_passed'] = False
+                results['auto_approval_allowed'] = False
                 results['all_passed'] = False
                 return results
         if not purchase_date:
@@ -132,14 +134,22 @@ class PolicyEngine:
         results["is_low_value"] = (effective_amount <= low_val_threshold)
         results["claim_history_good_for_auto_refund"] = (prior_approved_claims <= max_claims_for_auto)
 
-        # Overall Policy Status
-        results["all_passed"] = all([
+        # Keep the automated refund ceiling separate from the other policy
+        # checks. It limits automatic approvals; it is not a reason to avoid
+        # rejecting claims when the evidence independently supports rejection.
+        results["all_non_amount_checks_passed"] = all([
             results["within_refund_window"],
             results["valid_defect"],
             results["product_relevance_valid"],
-            results["not_repeat_abuser"],
-            results["within_refund_limit"]
+            results["not_repeat_abuser"]
         ])
+        results["auto_approval_allowed"] = (
+            results["all_non_amount_checks_passed"]
+            and results["within_refund_limit"]
+        )
+
+        # Overall Policy Status remains available for UI/checklist display.
+        results["all_passed"] = results["auto_approval_allowed"]
 
         return results
 
