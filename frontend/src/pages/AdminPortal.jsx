@@ -4,7 +4,7 @@ import { api } from '../services/api';
 import { Header } from '../components/common/Header';
 import {
     BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-    PieChart, Pie, Cell, Legend
+    PieChart, Pie, Cell
 } from 'recharts';
 import {
     LayoutDashboard, Users, Package, Shield, ClipboardList, Cpu,
@@ -61,6 +61,8 @@ function Analytics() {
     if (loading) return <div className="flex items-center justify-center h-64"><Spinner /></div>;
     if (!data) return <div className="text-sm p-6" style={{ color: T.slate }}>Failed to load analytics.</div>;
     const statusData = Object.entries(data.status_distribution || {}).map(([name, value]) => ({ name, value }));
+    const defectData = Array.isArray(data.defect_distribution) ? data.defect_distribution : [];
+    const defectTotal = defectData.reduce((sum, item) => sum + (Number(item.value) || 0), 0);
     return (
         <div className="space-y-6">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -72,16 +74,33 @@ function Analytics() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <div className="ledger-card p-5">
                     <h3 className="font-serif text-sm font-medium mb-4" style={{ color: T.ink }}>Defect Type Distribution</h3>
-                    <ResponsiveContainer width="100%" height={220}>
-                        <PieChart>
-                            <Pie data={data.defect_distribution} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80}
-                                label={({ name, percent }) => `${name.split(' ')[0]} ${(percent * 100).toFixed(0)}%`} labelLine={false}>
-                                {(data.defect_distribution || []).map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
-                            </Pie>
-                            <Tooltip formatter={(v) => [v, 'Claims']} />
-                            <Legend iconSize={10} iconType="circle" wrapperStyle={{ fontSize: '11px' }} />
-                        </PieChart>
-                    </ResponsiveContainer>
+                    {defectData.length > 0 && defectTotal > 0 ? (
+                        <>
+                            <ResponsiveContainer width="100%" height={190}>
+                                <PieChart>
+                                    <Pie data={defectData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={76}>
+                                        {defectData.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
+                                    </Pie>
+                                    <Tooltip formatter={(v) => [v, 'Claims']} />
+                                </PieChart>
+                            </ResponsiveContainer>
+                            <ul className="flex flex-wrap justify-center gap-x-4 gap-y-2 pt-2" aria-label="Defect distribution legend">
+                                {defectData.map(({ name, value }, i) => (
+                                    <li key={name} className="inline-flex max-w-full items-center gap-1.5 text-[11px] leading-4" style={{ color: T.slate }}>
+                                        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: CHART_COLORS[i % CHART_COLORS.length] }} />
+                                        <span>{name}</span>
+                                        <span className="font-mono font-medium" style={{ color: T.ink }}>
+                                            {Math.round(((Number(value) || 0) / defectTotal) * 100)}%
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </>
+                    ) : (
+                        <div className="flex h-[190px] items-center justify-center text-sm" style={{ color: T.slate }}>
+                            No defect data available.
+                        </div>
+                    )}
                 </div>
                 <div className="ledger-card p-5">
                     <h3 className="font-serif text-sm font-medium mb-4" style={{ color: T.ink }}>Fraud Score Distribution</h3>
