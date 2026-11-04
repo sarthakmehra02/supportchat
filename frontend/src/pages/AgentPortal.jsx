@@ -89,6 +89,11 @@ export const AgentPortal = () => {
             return true;
         } catch (err) {
             setConnectionError(err.message || 'Cannot reach the backend. Retrying shortly.');
+            if (err.status === 401 || err.status === 403) {
+                setClaims([]);
+                clearSelection();
+                throw err;
+            }
             return false;
         } finally {
             setIsLoading(false);
@@ -98,7 +103,11 @@ export const AgentPortal = () => {
     useEffect(() => {
         return startPolling(async () => {
             if (!await fetchClaims(filterStatus)) throw new Error('Queue unavailable');
-        }, { intervalMs: 6000, immediate: true });
+        }, {
+            intervalMs: 6000,
+            immediate: true,
+            onError: error => error.status !== 401 && error.status !== 403,
+        });
     }, [filterStatus, targetClaimId]);
 
     // Live polling for selected claim transcript and lock status

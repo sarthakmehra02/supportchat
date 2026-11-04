@@ -4,7 +4,6 @@ import { api } from '../services/api';
 import { Header } from '../components/common/Header';
 import {
     BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-    PieChart, Pie, Cell
 } from 'recharts';
 import {
     LayoutDashboard, Users, Package, Shield, ClipboardList, Cpu,
@@ -73,31 +72,43 @@ function Analytics() {
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <div className="ledger-card p-5">
-                    <h3 className="font-serif text-sm font-medium mb-4" style={{ color: T.ink }}>Defect Type Distribution</h3>
+                    <div className="flex items-start justify-between gap-3 mb-5">
+                        <h3 className="font-serif text-sm font-medium" style={{ color: T.ink }}>Defect Type Distribution</h3>
+                        <span className="text-[10px] font-mono uppercase tracking-wide shrink-0" style={{ color: T.slate }}>
+                            {defectTotal} total {defectTotal === 1 ? 'claim' : 'claims'}
+                        </span>
+                    </div>
                     {defectData.length > 0 && defectTotal > 0 ? (
-                        <>
-                            <ResponsiveContainer width="100%" height={190}>
-                                <PieChart>
-                                    <Pie data={defectData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={76}>
-                                        {defectData.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
-                                    </Pie>
-                                    <Tooltip formatter={(v) => [v, 'Claims']} />
-                                </PieChart>
-                            </ResponsiveContainer>
-                            <ul className="flex flex-wrap justify-center gap-x-4 gap-y-2 pt-2" aria-label="Defect distribution legend">
-                                {defectData.map(({ name, value }, i) => (
-                                    <li key={name} className="inline-flex max-w-full items-center gap-1.5 text-[11px] leading-4" style={{ color: T.slate }}>
-                                        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: CHART_COLORS[i % CHART_COLORS.length] }} />
-                                        <span>{name}</span>
-                                        <span className="font-mono font-medium" style={{ color: T.ink }}>
-                                            {Math.round(((Number(value) || 0) / defectTotal) * 100)}%
-                                        </span>
+                        <ul className="space-y-5" aria-label="Defect type distribution">
+                            {defectData.map(({ name, value }, i) => {
+                                const count = Number(value) || 0;
+                                const share = (count / defectTotal) * 100;
+                                return (
+                                    <li key={name} className="space-y-2">
+                                        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                                            <span className="min-w-0 break-words text-xs font-medium" style={{ color: T.ink }}>{name}</span>
+                                            <span className="shrink-0 font-mono text-xs" style={{ color: T.slate }}>
+                                                <strong style={{ color: T.ink }}>{count}</strong> {count === 1 ? 'claim' : 'claims'}
+                                                <span className="ml-2">{Math.round(share)}%</span>
+                                            </span>
+                                        </div>
+                                        <div
+                                            className="h-2.5 w-full overflow-hidden rounded-full"
+                                            style={{ background: `${T.slate}18` }}
+                                            role="progressbar"
+                                            aria-label={`${name} share`}
+                                            aria-valuemin={0}
+                                            aria-valuemax={100}
+                                            aria-valuenow={Math.round(share)}
+                                        >
+                                            <div className="h-full rounded-full transition-[width]" style={{ width: `${share}%`, background: CHART_COLORS[i % CHART_COLORS.length] }} />
+                                        </div>
                                     </li>
-                                ))}
-                            </ul>
-                        </>
+                                );
+                            })}
+                        </ul>
                     ) : (
-                        <div className="flex h-[190px] items-center justify-center text-sm" style={{ color: T.slate }}>
+                        <div className="flex min-h-[150px] items-center justify-center text-sm" style={{ color: T.slate }}>
                             No defect data available.
                         </div>
                     )}
