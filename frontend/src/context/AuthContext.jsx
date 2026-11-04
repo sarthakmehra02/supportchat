@@ -54,7 +54,10 @@ export const AuthProvider = ({ children }) => {
         // Check active session
         const initAuth = async () => {
             try {
-                const { data: { session: currentSession } } = await supabase.auth.getSession();
+                const { data: { session: currentSession }, error: sessionError } = await supabase.auth.getSession();
+                if (sessionError && (sessionError.status === 400 || /refresh token/i.test(sessionError.message || ''))) {
+                    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+                }
                 if (currentSession?.user) {
                     setSession(currentSession);
                     setUser(currentSession.user);

@@ -103,6 +103,20 @@ export const api = {
         return res.json();
     },
 
+    async uploadPhotos(sessionId, files, defectDescription = '') {
+        const formData = new FormData();
+        formData.append('session_id', sessionId);
+        for (const file of files) formData.append('files', file);
+        if (defectDescription.trim()) formData.append('defect_description', defectDescription.trim());
+        const res = await authenticatedFetch(`${API_BASE}/chat/upload-photos`, { method: 'POST', body: formData });
+        if (!res.ok) {
+            let message = 'Failed to verify captured photos';
+            try { message = (await res.json()).detail || message; } catch (_) {}
+            throw new Error(message);
+        }
+        return res.json();
+    },
+
     async getChatHistory(sessionId) {
         const res = await authenticatedFetch(`${API_BASE}/chat/history/${encodeURIComponent(sessionId)}`);
         if (!res.ok) {

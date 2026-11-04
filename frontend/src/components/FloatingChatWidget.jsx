@@ -150,24 +150,24 @@ export const FloatingChatWidget = ({
     };
 
     // Handle Image Upload
-    const handleImageUpload = async (file) => {
-        if (!sessionId) return;
+    const handlePhotoUpload = async (files) => {
+        if (!sessionId || files?.length !== 3) return;
         setIsProcessing(true);
         setShowPhotoUploader(false);
 
-        const previewUrl = URL.createObjectURL(file);
+        const previewUrls = files.map(file => URL.createObjectURL(file));
         setMessages((prev) => [
             ...prev,
             {
                 sender: 'customer',
-                text: 'Attached defect evidence photo.',
-                imageUrl: previewUrl,
+                text: 'Captured and attached 3 defect evidence photos.',
+                imageUrls: previewUrls,
                 timestamp: new Date().toISOString()
             }
         ]);
 
         try {
-            const res = await api.uploadImage(sessionId, file);
+            const res = await api.uploadPhotos(sessionId, files);
             setCurrentState(res.current_state || 'RESOLUTION');
             if (res.mode) setMode(res.mode);
             setClaimResolution(res);
@@ -176,15 +176,41 @@ export const FloatingChatWidget = ({
                 { sender: 'bot', text: res.bot_message, timestamp: new Date().toISOString() }
             ]);
         } catch (err) {
-            console.error('Widget image upload error:', err);
+            console.error('Widget photo verification error:', err);
             setMessages((prev) => [
                 ...prev,
                 {
                     sender: 'bot',
-                    text: 'Image upload failed. Please verify image format (JPEG/PNG/WebP) and try again.',
+                    text: `Photo verification failed: ${err.message || 'Please capture all three photos and retry.'}`,
                     timestamp: new Date().toISOString()
                 }
             ]);
+        } finally {
+            setIsProcessing(false);
+        }
+    };
+
+    const handleVideoUpload = async (files, defectDescription = '') => {
+        if (!sessionId || !files?.length || isProcessing) return;
+        setIsProcessing(true);
+        setShowPhotoUploader(false);
+        const videoUrls = files.map(file => URL.createObjectURL(file));
+        setMessages(current => [...current, {
+            sender: 'customer',
+            text: `Recorded and attached ${files.length} defect evidence video${files.length > 1 ? 's' : ''}.`,
+            videoUrls,
+            timestamp: new Date().toISOString()
+        }]);
+        try {
+            const result = await api.uploadVideos(sessionId, files, true, defectDescription);
+            setCurrentState(result.current_state || 'RESOLUTION');
+            setMode(result.mode || 'bot');
+            setClaimResolution(result);
+            if (result.messages) setMessages(result.messages);
+            else setMessages(current => [...current, { sender: 'bot', text: result.bot_message, timestamp: new Date().toISOString() }]);
+        } catch (err) {
+            console.error('Widget video verification error:', err);
+            setMessages(current => [...current, { sender: 'bot', text: `Video verification failed: ${err.message || 'Please record the evidence again.'}`, timestamp: new Date().toISOString() }]);
         } finally {
             setIsProcessing(false);
         }
@@ -381,7 +407,7 @@ export const FloatingChatWidget = ({
                                             </button>
                                         )}
                                     </div>
-                                    <ImageUploader onUpload={handleImageUpload} isProcessing={isProcessing} />
+                                    <ImageUploader onUploadPhotos={handlePhotoUpload} onUploadVideos={handleVideoUpload} isProcessing={isProcessing} />
                                 </div>
                             )}
 
@@ -391,7 +417,6 @@ export const FloatingChatWidget = ({
                                 disabled={isProcessing}
                                 showUploadOption={showPhotoUploader}
                                 onTriggerUpload={() => setShowPhotoUploader(prev => !prev)}
-                                onUploadPhoto={handleImageUpload}
                             />
                         </>
                     )}

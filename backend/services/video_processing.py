@@ -1,7 +1,7 @@
 """
 Video Processing Service for Multi-Video Evidence Verification.
 Features:
-1. Strict container & magic-byte validation (MP4, QuickTime MOV).
+1. Strict container & magic-byte validation (MP4, QuickTime MOV, browser WebM).
 2. Duration enforcement (maximum 6 seconds per video, maximum 18s across claim).
 3. Safe FFmpeg and OpenCV frame extraction at 1 FPS (up to 6 frames per 6s video).
 4. Frame quality assessment:
@@ -107,11 +107,16 @@ class VideoProcessingService:
 
     def validate_magic_bytes(self, file_bytes: bytes) -> Tuple[bool, str]:
         """
-        Validates ISO base media container signatures for MP4 / QuickTime MOV.
+        Validates ISO base media signatures and the EBML/WebM document type.
         Never trust user-supplied MIME type or extension.
         """
         if not file_bytes or len(file_bytes) < 16:
             return False, "UNKNOWN"
+
+        # WebM uses an EBML header. Require its declared document type to be
+        # WebM too, since Matroska files share the same four-byte signature.
+        if file_bytes.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in file_bytes[:128].lower():
+            return True, "video/webm"
 
         # Check for standard ISO ftyp box at byte 4
         if file_bytes[4:8] == b"ftyp":
@@ -256,7 +261,7 @@ class VideoProcessingService:
                 height=0,
                 fps=0.0,
                 frame_count=0,
-                error="Invalid video container. Only authentic MP4 and QuickTime (MOV) formats are accepted."
+                error="Invalid video container. Only authentic MP4, QuickTime (MOV), and WebM recordings are accepted."
             ), None
 
         if len(file_bytes) < 1024:
@@ -276,7 +281,11 @@ class VideoProcessingService:
 
         # 3. Write to sandboxed isolated temporary file
         temp_dir = tempfile.mkdtemp(prefix="claims_video_")
-        temp_ext = ".mov" if detected_mime == "video/quicktime" else ".mp4"
+        temp_ext = (
+            ".mov" if detected_mime == "video/quicktime"
+            else ".webm" if detected_mime == "video/webm"
+            else ".mp4"
+        )
         temp_path = os.path.join(temp_dir, f"{vid_id}{temp_ext}")
 
         try:
@@ -664,7 +673,11 @@ class VideoProcessingService:
             temporal_res = self.check_temporal_consistency(raw_frames)
 
             # Persist video to static media directory for playback in agent desk
-            clean_ext = ".mov" if val_res.mime_type == "video/quicktime" else ".mp4"
+            clean_ext = (
+                ".mov" if val_res.mime_type == "video/quicktime"
+                else ".webm" if val_res.mime_type == "video/webm"
+                else ".mp4"
+            )
             clean_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', val_res.filename)
             if not clean_name.endswith(clean_ext):
                 clean_name = f"{clean_name}{clean_ext}"

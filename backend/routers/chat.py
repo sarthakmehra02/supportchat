@@ -117,6 +117,63 @@ def send_message(payload: SendMessageRequest, user: Dict[str, Any] = Depends(get
 
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 
+@router.post("/upload-photos")
+async def upload_photos(
+    session_id: str = Form(...),
+    files: List[UploadFile] = File(...),
+    defect_description: str = Form(""),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Accept exactly three camera-captured photos as one claim evidence set."""
+    state = _owned_session(session_id, user)
+    _require_open_claim(session_id, state)
+    if len(files) != 3:
+        raise HTTPException(status_code=400, detail="Capture exactly 3 photos in the camera before submitting evidence.")
+
+    defect_description = defect_description.strip()
+    if len(defect_description) > 2000:
+        raise HTTPException(status_code=422, detail="Defect description must be 2,000 characters or fewer.")
+
+    from backend.services.image_forensics import ImageForensicsEngine
+    extensions = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+    photos = []
+    total_size = 0
+    for upload in files:
+        content = await upload.read(MAX_IMAGE_UPLOAD_BYTES + 1)
+        if not content:
+            raise HTTPException(status_code=400, detail="A captured photo was empty. Retake all 3 photos and try again.")
+        if len(content) > MAX_IMAGE_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Each photo must be 8 MB or smaller.")
+        total_size += len(content)
+        if total_size > 20 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="The 3-photo evidence set must be 20 MB or smaller.")
+        valid, detected_mime = ImageForensicsEngine.validate_magic_bytes(content)
+        if not valid:
+            raise HTTPException(status_code=400, detail="A captured photo did not pass image validation. Please retake it.")
+        try:
+            url = evidence_storage.put("images", f"img_{uuid.uuid4().hex}{extensions[detected_mime]}", content, detected_mime)
+        except Exception:
+            raise HTTPException(status_code=503, detail="Cloud image storage is unavailable. No local copy was saved; please retry.")
+        photos.append((content, url))
+
+    if defect_description:
+        state["defect_description"] = defect_description
+        state.setdefault("messages", []).append({
+            "sender": "customer", "text": defect_description,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+        })
+        session_store.set_session(session_id, state)
+
+    result = chat_fsm.handle_image_submission(
+        session_id=session_id,
+        image_bytes=photos[0][0],
+        image_url=photos[0][1],
+        photo_evidence=photos,
+    )
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
 @router.post("/upload-image")
 async def upload_image(
     session_id: str = Form(...),
@@ -200,7 +257,7 @@ def upload_video(
 ):
     """
     Handles multiple video evidence uploads (up to 3 videos, <= 6s each, max 18s total).
-    Enforces format validation using actual container file signatures (MP4/MOV).
+    Enforces format validation using actual container signatures (MP4/MOV/WebM).
     Rejects videos exceeding 6 seconds (never silently trims).
     Launches asynchronous background verification and returns a tracking task ID.
     """
@@ -247,7 +304,7 @@ def upload_video(
         if not is_valid_magic:
             raise HTTPException(
                 status_code=400,
-                detail=f"Security Error: File '{f.filename}' failed magic-byte header validation. Only authentic MP4 and QuickTime (MOV) formats are permitted."
+                detail=f"Security Error: File '{f.filename}' failed container signature validation. Only authentic MP4, QuickTime (MOV), and WebM videos are permitted."
             )
 
         # 3. Stream validation & duration check

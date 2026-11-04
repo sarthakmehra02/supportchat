@@ -99,7 +99,8 @@ class DecisionMatrixEngine:
         claimed_amount: float = 0.0,
         purchase_date = None,
         claim_id: Optional[str] = None,
-        run_sightengine: bool = True
+        run_sightengine: bool = True,
+        sightengine_override: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         flags: List[str] = []
         reason_codes: List[str] = []
@@ -234,7 +235,9 @@ class DecisionMatrixEngine:
         # ── LAYER 3: Sightengine AI Generation Detection ──
         # Sightengine is an external paid/advisory check. Keep it enabled for
         # real application claims, but allow evaluation harnesses to skip it.
-        if run_sightengine:
+        if sightengine_override is not None:
+            sightengine_res = sightengine_override
+        elif run_sightengine:
             sightengine_res = sightengine_service.detect_ai_generation(image_bytes=image_bytes, image_url=image_url)
         else:
             sightengine_res = {
@@ -430,6 +433,83 @@ class DecisionMatrixEngine:
             "taxonomy": taxonomy_res,
             "exif_data": layer1_res.get("exif", {}),
             "vision_analysis": vlm_res
+        }
+
+    @classmethod
+    def evaluate_photo_set(
+        cls,
+        photos: List[Tuple[bytes, str]],
+        **kwargs
+    ) -> Dict[str, Any]:
+        """Evaluate three separately captured views as one evidence set.
+
+        The VLM and catalog comparison inspect each photo. Sightengine is run
+        once on the first photo, matching the single-sample cost policy used
+        for video evidence. Clear policy/authenticity failures reject; a
+        product mismatch or absent defect must be corroborated by two views.
+        """
+        if len(photos) != 3:
+            raise ValueError("Exactly three photos are required for photo evidence verification.")
+
+        results = []
+        # Run the paid detector once for the evidence set, even when the first
+        # image hits an early policy exit before normal image analysis begins.
+        try:
+            sightengine_result = sightengine_service.detect_ai_generation(image_bytes=photos[0][0])
+        except Exception as error:
+            sightengine_result = {
+                "success": False, "status": "ERROR", "error": str(error),
+                "aiGenerated": 0.0, "percentage": 0
+            }
+        for image_bytes, image_url in photos:
+            result = cls.evaluate_claim(
+                image_bytes=image_bytes,
+                image_url=image_url,
+                sightengine_override=sightengine_result,
+                **kwargs,
+            )
+            results.append(result)
+
+        reason_codes = list(dict.fromkeys(code for result in results for code in result.get("reason_codes", [])))
+        flags = list(dict.fromkeys(flag for result in results for flag in result.get("flags", [])))
+        all_codes = [code for result in results for code in result.get("reason_codes", [])]
+        hard_reject_codes = {
+            "OUTSIDE_REFUND_WINDOW", "INELIGIBLE_DEFECT_REASON", "CORRUPTED_OR_INVALID_PAYLOAD",
+            "HIGH_CONFIDENCE_AI_GENERATED", "VLM_MANIPULATION_DETECTED",
+        }
+        mismatch_votes = sum("CORROBORATED_CATALOG_PRODUCT_MISMATCH" in r.get("reason_codes", []) for r in results)
+        defect_absent_votes = sum("CLEAR_EVIDENCE_DEFECT_NOT_PRESENT" in r.get("reason_codes", []) for r in results)
+        high_ai = bool(sightengine_result and sightengine_result.get("success") and (sightengine_result.get("percentage") or 0) >= SIGHTENGINE_AUTO_REJECT_THRESHOLD)
+        hard_reject = high_ai or any(code in hard_reject_codes for code in all_codes)
+        if hard_reject or mismatch_votes >= 2 or defect_absent_votes >= 2:
+            status, decision = "auto_rejected", "AUTO_REJECT"
+            if mismatch_votes >= 2:
+                reason_codes.append("CORROBORATED_CATALOG_PRODUCT_MISMATCH")
+                flags.append("The catalog product mismatch was corroborated in at least two captured views.")
+            if defect_absent_votes >= 2:
+                reason_codes.append("CLEAR_EVIDENCE_DEFECT_NOT_PRESENT")
+                flags.append("The reported defect was not visible in at least two captured views.")
+        elif all(result.get("status") == "auto_approved" for result in results):
+            status, decision = "auto_approved", "AUTO_APPROVE"
+        else:
+            status, decision = "flagged", "IN_REVIEW"
+
+        primary = results[0]
+        vision = dict(primary.get("vision_analysis") or {})
+        vision["photo_set_assessments"] = [r.get("vision_analysis", {}) for r in results]
+        vision["photo_count"] = len(results)
+        return {
+            **primary,
+            "decision": decision,
+            "status": status,
+            "fraud_score": max((int(r.get("fraud_score", 0)) for r in results), default=0),
+            "reason_codes": list(dict.fromkeys(reason_codes)),
+            "flags": flags,
+            "fraud_flags": flags,
+            "exif_data": primary.get("exif_data", {}),
+            "vision_analysis": vision,
+            "photo_assessments": results,
+            "photo_count": len(results),
         }
 
     @classmethod

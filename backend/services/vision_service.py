@@ -153,7 +153,7 @@ class VisionService:
             "Do not use the customer's words as evidence. For physical damage, a normal pivot, swivel, folded position, or partially hidden joint is not proof. "
             "Use YES only for clearly visible damage; use NO if the reported part is clearly visible and intact; otherwise use UNKNOWN.\n"
             + cls._issue_specific_guidance(defect_description)
-            + "3. Digital manipulation: report visible signs of synthetic generation or editing; uncertainty is UNKNOWN.\n\n"
+            + "3. Evidence authenticity: inspect for visible signs of AI-generated/rendered imagery, compositing, or a camera filming a display that is showing other footage (for example visible screen borders, pixel grids, moire, glare, or screen reflections). A video recorded inside the website is not automatically authentic. Mark manipulation_detected YES only when clear visual evidence is present; ordinary blur, lighting, compression, or an unusual camera angle alone is not enough. If unclear, return UNKNOWN.\n\n"
             "Respond ONLY with a single JSON object in this format:\n"
             "{\n"
             '  "product_match": "YES" | "NO" | "UNKNOWN",\n'

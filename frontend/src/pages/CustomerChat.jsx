@@ -298,37 +298,38 @@ export const CustomerChat = () => {
     };
 
     // Handle Image Upload & Verification
-    const handleImageUpload = async (file, defectDescription = '') => {
-        if (!sessionId || claimClosed) return;
+    const handlePhotoUpload = async (files, defectDescription = '') => {
+        if (!sessionId || claimClosed || files?.length !== 3) return;
         setIsProcessing(true);
         setShowImageUploadModal(false);
 
-        const imageUrl = URL.createObjectURL(file);
+        const imageUrls = files.map(file => URL.createObjectURL(file));
         setMessages((prev) => [
             ...prev,
             {
                 sender: 'customer',
-                text: 'Attached defect evidence photo.',
-                imageUrl,
+                text: 'Captured and attached 3 defect evidence photos.',
+                imageUrls,
                 timestamp: new Date().toISOString()
             }
         ]);
 
         try {
-            const res = await api.uploadImage(sessionId, file, defectDescription);
-            setCurrentState('RESOLUTION');
+            const res = await api.uploadPhotos(sessionId, files, defectDescription);
+            setCurrentState(res.current_state || 'RESOLUTION');
+            setMode(res.mode || 'bot');
             setClaimResolution(res);
             setMessages((prev) => [
                 ...prev,
                 { sender: 'bot', text: res.bot_message, timestamp: new Date().toISOString() }
             ]);
         } catch (err) {
-            console.error('Image upload error:', err);
+            console.error('Photo capture verification error:', err);
             setMessages((prev) => [
                 ...prev,
                 {
                     sender: 'bot',
-                    text: 'Image upload failed. Please verify file format and try again.',
+                    text: `Photo verification failed: ${err.message || 'Please capture all three photos and retry.'}`,
                     timestamp: new Date().toISOString()
                 }
             ]);
@@ -424,7 +425,7 @@ export const CustomerChat = () => {
                                 <div className="flex items-center gap-2">
                                     <FileCheck2 className="w-4 h-4 text-verify-teal" />
                                     <h4 className="text-xs font-medium text-ink">
-                                        Evidence Upload — Attach Video (≤6s, up to 18s total) or Photo
+                                        Capture Evidence — Record Video (≤6s) or Take 3 Photos
                                     </h4>
                                 </div>
                                 {currentState !== 'REQUEST_PHOTO' && !isProcessing && (
@@ -438,7 +439,7 @@ export const CustomerChat = () => {
                                 )}
                             </div>
                             <ImageUploader
-                                onUpload={handleImageUpload}
+                                onUploadPhotos={handlePhotoUpload}
                                 onUploadVideos={handleVideoUpload}
                                 isProcessing={isProcessing}
                                 processingStatus={processingStatus}
@@ -464,7 +465,6 @@ export const CustomerChat = () => {
                             }, 50);
                         }}
                         onUploadVideos={handleVideoUpload}
-                        onUploadPhoto={handleImageUpload}
                     />}
                 </div>
             </main>

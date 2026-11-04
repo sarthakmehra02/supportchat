@@ -46,6 +46,11 @@ export const MessageBubble = ({ message }) => {
                         />
                     </div>
                 )}
+                {(message.imageUrls || message.image_urls)?.length > 0 && (
+                    <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+                        {(message.imageUrls || message.image_urls).map((url, index) => <img key={`${url}-${index}`} src={url} alt={`Captured evidence photo ${index + 1}`} className="aspect-square w-full rounded border border-slate-border object-cover" />)}
+                    </div>
+                )}
 
                 {/* Inline Video Previews */}
                 {message.videoUrls && message.videoUrls.length > 0 && (

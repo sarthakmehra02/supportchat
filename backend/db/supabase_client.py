@@ -774,7 +774,7 @@ class DatabaseManager:
         return {
             **(claim.get('policy_check') or {}),
             'evidence': {key: claim[key] for key in (
-                'image_url', 'exif_data', 'vision_analysis', 'video_evidence',
+                'image_url', 'image_urls', 'exif_data', 'vision_analysis', 'video_evidence',
                 'product_name', 'order_id', 'customer_email', 'messages', 'session_id',
             ) if key in claim},
         }
@@ -797,6 +797,7 @@ class DatabaseManager:
             "defect_description": row.get("defect_text") or row.get("defect_description") or "",
             "refund_amount": float(row.get("refund_amount_inr") or row.get("refund_amount") or 0.0),
             "image_url": row.get("image_url"),
+            "image_urls": row.get("image_urls") or ([row.get("image_url")] if row.get("image_url") else []),
             "exif_data": row.get("exif") or row.get("exif_data") or {},
             "vision_analysis": row.get("vision_analysis") or {},
             "video_evidence": row.get('video_evidence'),
@@ -824,6 +825,18 @@ class DatabaseManager:
 
     
     # ── Video Evidence System ──────────────────────────────────────────────────
+
+    def save_claim_images(self, claim_id: str, image_urls: List[str], customer_id: str = "") -> None:
+        """Persist captured photo references in the claim_images evidence table."""
+        if not image_urls or not self.client or not self._is_valid_uuid(str(claim_id)):
+            return
+        try:
+            self.client.table("claim_images").insert([
+                {"claim_id": claim_id, "storage_path": url}
+                for url in image_urls
+            ]).execute()
+        except Exception as e:
+            print(f"[DB] claim_images insert notice: {e}")
 
     def save_claim_video(self, video_data: Dict[str, Any]) -> Dict[str, Any]:
         """Record video evidence metadata in memory and Supabase."""
@@ -924,7 +937,7 @@ class DatabaseManager:
                     "decision": verification_data.get("decision", "IN_REVIEW"),
                     "summary": verification_data.get("summary", ""),
                     "processing_errors": verification_data.get("processing_errors", [])
-                }).execute()
+                }, on_conflict="claim_id").execute()
             except Exception as e:
                 print(f"[DB] claim_video_verifications upsert notice: {e}")
         return verification_data

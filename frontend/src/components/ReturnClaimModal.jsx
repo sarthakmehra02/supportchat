@@ -291,24 +291,24 @@ export const ReturnClaimModal = ({
         }
     };
 
-    const handleImageUpload = async (file, defectDescription = '') => {
-        if (!sessionId || claimClosed) return;
+    const handlePhotoUpload = async (files, defectDescription = '') => {
+        if (!sessionId || claimClosed || files?.length !== 3) return;
         setIsProcessing(true);
         setShowPhotoUploader(false);
 
-        const previewUrl = URL.createObjectURL(file);
+        const previewUrls = files.map(file => URL.createObjectURL(file));
         setMessages((prev) => [
             ...prev,
             {
                 sender: 'customer',
-                text: 'Attached defect evidence photo.',
-                imageUrl: previewUrl,
+                text: 'Captured and attached 3 defect evidence photos.',
+                imageUrls: previewUrls,
                 timestamp: new Date().toISOString()
             }
         ]);
 
         try {
-            const res = await api.uploadImage(sessionId, file, defectDescription);
+            const res = await api.uploadPhotos(sessionId, files, defectDescription);
             setCurrentState(res.current_state || 'RESOLUTION');
             if (res.mode) setMode(res.mode);
             setClaimResolution(res);
@@ -318,12 +318,12 @@ export const ReturnClaimModal = ({
             ]);
             if (onClaimCreated) onClaimCreated(res);
         } catch (err) {
-            console.error('Error uploading image:', err);
+            console.error('Error verifying captured photos:', err);
             setMessages((prev) => [
                 ...prev,
                 {
                     sender: 'bot',
-                    text: 'Image upload failed. Please verify format (JPEG/PNG/WebP, max 8MB) and try again.',
+                    text: `Photo verification failed: ${err.message || 'Please capture all three photos and retry.'}`,
                     timestamp: new Date().toISOString()
                 }
             ]);
@@ -491,7 +491,7 @@ export const ReturnClaimModal = ({
                             <div className="flex items-center justify-between mb-1">
                                 <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
                                     <FileCheck2 className="w-3.5 h-3.5 text-verify-teal" />
-                                    Evidence Required — Attach Video (≤6s, up to 18s total) or Photo
+                                    Evidence Required — Record Video (≤6s) or Capture 3 Photos
                                 </span>
                                 {showPhotoUploader && currentState !== 'REQUEST_PHOTO' && !isProcessing && (
                                     <button
@@ -504,7 +504,7 @@ export const ReturnClaimModal = ({
                                 )}
                             </div>
                             <ImageUploader
-                                onUpload={handleImageUpload}
+                                onUploadPhotos={handlePhotoUpload}
                                 onUploadVideos={handleVideoUpload}
                                 isProcessing={isProcessing}
                                 processingStatus={processingStatus}
@@ -551,7 +551,6 @@ export const ReturnClaimModal = ({
                             }, 50);
                         }}
                         onUploadVideos={handleVideoUpload}
-                        onUploadPhoto={handleImageUpload}
                     />}
                 </div>
             </div>

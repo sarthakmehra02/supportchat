@@ -35,23 +35,23 @@ def _issue_evidence_request(damage_code: str, defect_description: str = "") -> s
     description = (defect_description or "").casefold()
     if damage_code == "FOOD_CONTAMINATION":
         if any(term in description for term in ("worm", "maggot", "larva", "insect", "bug")):
-            return "Please upload a close-up photo or short video clearly showing the worms or larvae in the food, along with the product package and label."
+            return "Please use the camera below to capture close-up photos or record a short video clearly showing the worms or larvae in the food, along with the package and label."
         if any(term in description for term in ("mold", "mould", "fungus")):
-            return "Please upload a close-up photo or short video clearly showing the mold or fungus on the food, along with the product package and label."
-        return "Please upload a close-up photo or short video clearly showing the reported foreign material in the product, along with its package and label."
+            return "Please use the camera below to capture close-up photos or record a short video clearly showing the mold or fungus on the food, along with the package and label."
+        return "Please use the camera below to capture close-up photos or record a short video clearly showing the reported foreign material and product package."
 
     requests = {
-        "WRONG_ITEM": "Please upload a clear video or photo showing the item you received and its label or packaging, so we can compare it with your order.",
-        "EXPIRED_FOOD": "Please upload a close-up photo or short video of the product label showing its printed expiry, use-by, or best-before date, and include the package.",
-        "STALE_RANCID": "Please upload a clear photo or video showing any visible spoilage. Smell or taste alone cannot be confirmed from an image.",
-        "BROKEN_PART": "Please upload a close-up photo or short video showing the broken part and where it connects to the rest of the product.",
-        "PHYSICAL_CRACK": "Please upload a close-up photo or short video of the cracked or broken part, with enough of the product visible to identify its location.",
-        "SHATTERED_SCREEN": "Please show the screen damage clearly in a photo or short video.",
-        "MISSING_COMPONENT": "Please show the item and the missing component or included-items list in a clear photo or video."
+        "WRONG_ITEM": "Please use the camera below to capture photos or record a video of the item you received and its label or packaging, so we can compare it with your order.",
+        "EXPIRED_FOOD": "Please use the camera below to capture close-up views of the product label and its printed expiry, use-by, or best-before date, plus the package.",
+        "STALE_RANCID": "Please use the camera below to capture visible spoilage. Smell or taste alone cannot be confirmed from an image.",
+        "BROKEN_PART": "Please use the camera below to capture a close-up photo of the broken part and where it connects to the rest of the product.",
+        "PHYSICAL_CRACK": "Please use the camera below to capture the cracked or broken part, with enough of the product visible to identify its location.",
+        "SHATTERED_SCREEN": "Please use the camera below to capture a clear photo or video of the screen damage.",
+        "MISSING_COMPONENT": "Please use the camera below to capture photos of the item and the missing component or included-items list."
     }
     return requests.get(
         damage_code,
-        "Please upload a clear video (≤6s) or photo that shows the reported issue.",
+        "Please use the camera below to capture three clear photos or record a short video showing the reported issue.",
     )
 
 
@@ -479,7 +479,7 @@ class ChatFSM:
         elif current_state == "REQUEST_PHOTO":
             bot_reply = (
                 "We still need photographic or video evidence to verify the damage on your item. "
-                "Please upload a video (≤6s) or photo using the file uploader below to proceed."
+                "Please capture three photos or record a video (≤6s) using the camera controls below to proceed."
             )
 
         elif current_state in ["RESOLUTION", "ESCALATED"]:
@@ -516,7 +516,8 @@ class ChatFSM:
         cls,
         session_id: str,
         image_bytes: Optional[bytes],
-        image_url: Optional[str]
+        image_url: Optional[str],
+        photo_evidence: Optional[List[Tuple[bytes, str]]] = None
     ) -> Dict[str, Any]:
         """
         Executes the 5-layer verification pipeline on uploaded evidence photo,
@@ -527,12 +528,16 @@ class ChatFSM:
         if not state:
             return {"error": "Session not found"}
 
-        final_url = image_url
+        photo_evidence = photo_evidence or []
+        final_urls = [url for _, url in photo_evidence] if photo_evidence else ([image_url] if image_url else [])
+        final_url = final_urls[0] if final_urls else image_url
         if image_bytes and not final_url:
             from backend.services.evidence_storage import evidence_storage
             final_url = evidence_storage.put('images', f'img_{uuid.uuid4().hex}.jpg', image_bytes, 'image/jpeg')
 
         state["image_url"] = final_url
+        if final_urls:
+            state["image_urls"] = final_urls
         state["current_state"] = "VERIFYING"
 
         order_info = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
@@ -541,17 +546,29 @@ class ChatFSM:
         amt = float(order_info.get("amount", 14999.0)) if order_info and order_info.get("amount") else float(state.get("order_amount", 14999.0))
 
         # 1. Evaluate Multi-layer Fraud Pipeline
-        fraud_results = fraud_pipeline.evaluate(
-            image_url=final_url,
-            image_bytes=image_bytes,
-            expected_product=state.get("product_name", "Purchased Item"),
-            defect_description=state.get("defect_description", ""),
-            customer_id=state.get("customer_id", "cust_100"),
-            order_id=state.get("order_id", "ORD-12345"),
-            expected_sku=sku,
-            expected_category=cat,
-            claimed_amount=amt
-        )
+        fraud_kwargs = {
+            "expected_product": state.get("product_name", "Purchased Item"),
+            "defect_description": state.get("defect_description", ""),
+            "customer_id": state.get("customer_id", "cust_100"),
+            "order_id": state.get("order_id", "ORD-12345"),
+            "expected_sku": sku,
+            "expected_category": cat,
+            "claimed_amount": amt,
+        }
+        if photo_evidence:
+            fraud_results = fraud_pipeline.evaluate_photo_set(photos=photo_evidence, **fraud_kwargs)
+            state["messages"].append({
+                "sender": "customer",
+                "text": "Captured and attached 3 defect evidence photos.",
+                "image_urls": final_urls,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+            })
+        else:
+            fraud_results = fraud_pipeline.evaluate(
+                image_url=final_url,
+                image_bytes=image_bytes,
+                **fraud_kwargs
+            )
 
         # 2. Evaluate Policy Engine
         policy_results = policy_engine.evaluate_claim(
@@ -565,8 +582,9 @@ class ChatFSM:
         # Combine results
         fraud_status = fraud_results["status"]
 
-        has_unverified = any("Defect Unverified" in str(f) for f in fraud_results.get("fraud_flags", []))
-        has_mismatch = any("Product Mismatch" in str(f) or "instead of" in str(f) for f in fraud_results.get("fraud_flags", []))
+        reason_codes = fraud_results.get("reason_codes", [])
+        has_unverified = "DEFECT_UNVERIFIED" in reason_codes or any("Defect Unverified" in str(f) for f in fraud_results.get("fraud_flags", []))
+        has_mismatch = any("MISMATCH" in str(code) for code in reason_codes) or any("Product Mismatch" in str(f) or "instead of" in str(f) for f in fraud_results.get("fraud_flags", []))
 
         # ── Low-value Instant Refund with Claim History Check ─────────────────
         # ────────────────────────────────────────────────────────────────────────
@@ -612,6 +630,7 @@ class ChatFSM:
             "order_id": state.get("order_id", "ORD-12345"),
             "defect_description": state.get("defect_description", "Defect reported"),
             "image_url": final_url,
+            "image_urls": final_urls or ([final_url] if final_url else []),
             "exif_data": fraud_results.get("exif_data", {}),
             "vision_analysis": fraud_results.get("vision_analysis", {}),
             "fraud_score": fraud_results.get("fraud_score", 0),
@@ -622,6 +641,8 @@ class ChatFSM:
             "policy_check": policy_results
         }
         claim_rec = db_manager.create_claim(claim_data)
+        if final_urls:
+            db_manager.save_claim_images(claim_rec["id"], final_urls, state.get("customer_id", ""))
         state["claim_id"] = claim_rec["id"]
         state["current_state"] = next_state
 
@@ -647,6 +668,7 @@ class ChatFSM:
             "mode": state.get("mode", "bot"),
             "bot_message": bot_message,
             "fraud_results": fraud_results,
+            "image_urls": final_urls,
             "policy_results": policy_results,
             "handover_brief": state.get("handover_brief"),
             "messages": list(state.get('messages', []))
@@ -894,7 +916,7 @@ class ChatFSM:
         elif state == "COLLECT_DEFECT":
             return "Please describe what defect or damage occurred with your product."
         elif state == "REQUEST_PHOTO":
-            return "Please attach a clear photo of the damaged product using the uploader below."
+            return "Please capture three clear photos of the damaged product or record a short video using the camera below."
         return ""
 
 chat_fsm = ChatFSM()
