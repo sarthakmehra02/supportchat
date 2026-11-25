@@ -57,8 +57,7 @@ class Settings(BaseSettings):
             accounts.append((self.SIGHTENGINE_API_USER_3, self.SIGHTENGINE_API_SECRET_3))
         return accounts
 
-    # Database Connection (Direct PostgreSQL URI or Supabase URL)
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "")
+    # Supabase API and database connection
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
     SUPABASE_ANON_KEY: str = os.getenv("SUPABASE_ANON_KEY", "")
     SUPABASE_SERVICE_ROLE_KEY: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
