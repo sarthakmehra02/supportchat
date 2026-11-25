@@ -131,6 +131,8 @@ class WebSocketAuthorization(unittest.TestCase):
             with self.client.websocket_connect(self.path + '_missing', headers=headers):
                 self.fail('An unknown session was accepted')
         with self.client.websocket_connect(self.path, headers=headers) as socket:
+            socket.send_json({'message': ' '})
+            self.assertEqual(socket.receive_json()['type'], 'error')
             socket.send_json({'message': 'What is the return window?'})
             self.assertEqual(socket.receive_json()['type'], 'typing')
             self.assertEqual(socket.receive_json()['type'], 'message')

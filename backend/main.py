@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.security.utils import get_authorization_scheme_param
+from pydantic import ValidationError
 from typing import Dict, List
 
 from backend.auth.deps import get_current_user
@@ -259,9 +260,13 @@ async def websocket_chat_endpoint(websocket: WebSocket, session_id: str):
             if not await run_in_threadpool(owns_session):
                 await websocket.close(code=1008)
                 return
-            await ws_manager.send_message(channel, {'type': 'typing', 'status': 'AI is analyzing...'})
             try:
                 payload = SendMessageRequest(session_id=session_id, message=data['message'])
+            except ValidationError:
+                await websocket.send_json({'type': 'error', 'detail': 'Message must contain 1 to 2000 characters.'})
+                continue
+            await ws_manager.send_message(channel, {'type': 'typing', 'status': 'AI is analyzing...'})
+            try:
                 result = await run_in_threadpool(chat.send_message, payload, user)
             except HTTPException as error:
                 await websocket.send_json({'type': 'error', 'detail': error.detail})

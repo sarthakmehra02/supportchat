@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, StringConstraints
+from typing import Annotated, Optional, List, Dict, Any
 
 class ChatMessage(BaseModel):
     sender: str  # "bot", "customer", "agent", "system"
@@ -31,7 +31,7 @@ class StartSessionRequest(BaseModel):
 
 class SendMessageRequest(BaseModel):
     session_id: str
-    message: str
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 class SendMessageResponse(BaseModel):
     session_id: str
