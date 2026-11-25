@@ -178,6 +178,10 @@ The API uses Supabase for its relational database and private evidence storage. 
 
 `GET /` reports that the process is alive. `GET /ready` probes the Supabase policy table and returns HTTP 503 when the database is unavailable.
 
+### Deployment routing
+
+The Vercel frontend proxies HTTP API and catalog requests to Render. The browser UI uses authenticated HTTP for claims chat. WebSocket clients connect directly to `wss://claimspro-api.onrender.com/ws/chat/{session_id}` using the `Authorization: Bearer <access_token>` handshake header. Create the session through `POST /api/chat/start` first and connect as its owner. The local Vite server proxies the same path to the local backend.
+
 ---
 
 ## 🧪 Testing & Evaluation Harness
