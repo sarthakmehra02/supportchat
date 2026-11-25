@@ -149,7 +149,7 @@ Built with a tactile, document-oriented aesthetic:
 cd "Support chat"
 
 # Install Python dependencies
-pip install fastapi uvicorn pydantic pydantic-settings pillow imagehash requests exifread supabase pyjwt python-multipart
+pip install -r requirements.txt
 
 # Create private local config files from the committed templates:
 # PowerShell: Copy-Item backend/.env.example backend/.env; Copy-Item frontend/.env.example frontend/.env
