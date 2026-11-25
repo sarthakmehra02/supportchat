@@ -1,0 +1,18 @@
+{
+  "host_matches_confirmed_project": true,
+  "checks": {
+    "auth_settings": 200,
+    "profiles": 200,
+    "orders": 200,
+    "products": 200,
+    "claims": 200,
+    "conversations": 200,
+    "agent_ratings": 404,
+    "ai_call_logs": 200,
+    "audit_log": 200,
+    "policies": 200,
+    "claim_videos": 200,
+    "claim_video_frames": 200,
+    "claim_evidence_bucket": 200
+  }
+}

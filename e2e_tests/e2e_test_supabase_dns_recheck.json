@@ -1,0 +1,9 @@
+{
+  "configured_host_matches": true,
+  "dns": [
+    "104.18.38.10",
+    "172.64.149.246"
+  ],
+  "auth_health": 401,
+  "auth_settings": 401
+}
