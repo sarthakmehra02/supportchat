@@ -197,6 +197,9 @@ async def upload_image(
     state = _owned_session(session_id, user)
     _require_open_claim(session_id, state)
 
+    if not file and image_url and image_url not in (state.get('image_url'), *(state.get('image_urls') or ())):
+        raise HTTPException(status_code=400, detail='Use an uploaded image from this session.')
+
     image_bytes = None
     final_image_url = image_url
 

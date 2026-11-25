@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { MessageBubble } from './MessageBubble';
 import { FileCheck2 } from 'lucide-react';
 
-export const ChatWindow = ({ messages = [], isTyping = false }) => {
+export const ChatWindow = ({ messages = [], isTyping = false, sessionId }) => {
     const bottomRef = useRef(null);
 
     useEffect(() => {
@@ -42,7 +42,7 @@ export const ChatWindow = ({ messages = [], isTyping = false }) => {
                 </div>
             ) : (
                 messages.map((msg, idx) => (
-                    <MessageBubble key={idx} message={msg} />
+                    <MessageBubble key={idx} message={msg} sessionId={sessionId} />
                 ))
             )}
 

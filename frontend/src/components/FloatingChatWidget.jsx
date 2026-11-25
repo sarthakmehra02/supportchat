@@ -357,7 +357,7 @@ export const FloatingChatWidget = ({
                             {/* Message Feed */}
                             <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-paper">
                                 {messages.map((msg, idx) => (
-                                    <MessageBubble key={idx} message={msg} />
+                                    <MessageBubble key={idx} message={msg} sessionId={sessionId} />
                                 ))}
 
                                 {isProcessing && (

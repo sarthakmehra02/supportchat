@@ -8,6 +8,7 @@ import { ClaimCard } from '../components/ClaimCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { FraudBadge } from '../components/FraudBadge';
 import { VideoEvidenceSection } from '../components/VideoEvidenceSection';
+import { EvidenceImage } from '../components/EvidenceImage';
 import { Header } from '../components/common/Header';
 import {
     ShieldCheck, AlertTriangle, CheckCircle2, XCircle, RefreshCw,
@@ -497,15 +498,16 @@ export const AgentPortal = () => {
                                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                                                 {selectedClaim.image_urls.map((url, index) => (
                                                     <figure key={`${url}-${index}`} className="overflow-hidden rounded-md border border-slate-border bg-paper">
-                                                        <img src={url} alt={`Customer evidence photo ${index + 1}`} className="h-44 w-full object-cover" />
+                                                        <EvidenceImage src={url} claimId={selectedClaim.id} alt={`Customer evidence photo ${index + 1}`} className="h-44 w-full object-cover" />
                                                         <figcaption className="px-3 py-2 text-[11px] text-slate">Captured evidence photo {index + 1} of 3</figcaption>
                                                     </figure>
                                                 ))}
                                             </div>
                                         ) : selectedClaim.image_url ? (
                                             <div className="rounded-md overflow-hidden border border-slate-border bg-paper">
-                                                <img
+                                                <EvidenceImage
                                                     src={selectedClaim.image_url}
+                                                    claimId={selectedClaim.id}
                                                     alt={hasVideoEvidence ? 'First extracted frame from the customer video' : 'Customer-uploaded evidence photo'}
                                                     className="max-h-56 w-full object-cover"
                                                 />

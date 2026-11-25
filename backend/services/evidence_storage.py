@@ -32,7 +32,7 @@ class EvidenceStorage:
         return self.bucket().download(self.key(kind, filename))
 
     def signed_url(self, kind, filename):
-        result = self.bucket().create_signed_url(self.key(kind, filename), 3600)
+        result = self.bucket().create_signed_url(self.key(kind, filename), 900)
         return result.get('signedURL') or result['signedUrl']
 
     def exists(self, kind, filename):

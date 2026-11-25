@@ -369,7 +369,7 @@ export const CustomerChat = () => {
                     <StateProgressBar currentState={currentState} />
 
                     {/* Messages Container */}
-                    <ChatWindow messages={messages} isTyping={isProcessing} />
+                    <ChatWindow messages={messages} isTyping={isProcessing} sessionId={sessionId} />
 
                     {/* Review Flag Notice */}
                     {claimResolution && claimResolution.status === 'flagged' && (

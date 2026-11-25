@@ -1,7 +1,13 @@
 import React from 'react';
 import { Bot, User, ShieldCheck, Video } from 'lucide-react';
+import { EvidenceImage, useEvidenceUrl } from './EvidenceImage';
 
-export const MessageBubble = ({ message }) => {
+function MessageVideo({ src, sessionId }) {
+    const { url } = useEvidenceUrl(src, { sessionId });
+    return <video src={url || undefined} controls className="max-h-48 w-full object-contain" />;
+}
+
+export const MessageBubble = ({ message, sessionId }) => {
     const isCustomer = message.sender === 'customer';
     const isAgent = message.sender === 'agent';
 
@@ -39,8 +45,9 @@ export const MessageBubble = ({ message }) => {
                 {/* Inline Image Preview */}
                 {message.imageUrl && (
                     <div className="mt-2.5 rounded-md overflow-hidden border border-slate-border">
-                        <img
+                        <EvidenceImage
                             src={message.imageUrl}
+                            sessionId={sessionId}
                             alt="Uploaded defect evidence"
                             className="max-h-56 w-full object-cover"
                         />
@@ -48,7 +55,7 @@ export const MessageBubble = ({ message }) => {
                 )}
                 {(message.imageUrls || message.image_urls)?.length > 0 && (
                     <div className="mt-2.5 grid grid-cols-3 gap-1.5">
-                        {(message.imageUrls || message.image_urls).map((url, index) => <img key={`${url}-${index}`} src={url} alt={`Captured evidence photo ${index + 1}`} className="aspect-square w-full rounded border border-slate-border object-cover" />)}
+                        {(message.imageUrls || message.image_urls).map((url, index) => <EvidenceImage key={`${url}-${index}`} src={url} sessionId={sessionId} alt={`Captured evidence photo ${index + 1}`} className="aspect-square w-full rounded border border-slate-border object-cover" />)}
                     </div>
                 )}
 
@@ -57,7 +64,7 @@ export const MessageBubble = ({ message }) => {
                     <div className="mt-2.5 space-y-2">
                         {message.videoUrls.map((vUrl, i) => (
                             <div key={i} className="rounded-md overflow-hidden border border-slate-border bg-black/30">
-                                <video src={vUrl} controls className="max-h-48 w-full object-contain" />
+                                <MessageVideo src={vUrl} sessionId={sessionId} />
                             </div>
                         ))}
                     </div>

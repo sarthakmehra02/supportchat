@@ -93,6 +93,13 @@ async def get_current_user(
 
     return profile
 
+def can_view_claim(claim, user):
+    if user.get('role') in {'agent', 'admin'}:
+        return True
+    customer_id = claim.get('customer_id')
+    return bool(customer_id and user.get('id') and str(customer_id) == str(user['id']))
+
+
 def require_role(allowed_roles: List[str]):
     """Enforces server-side role-based access control."""
     def role_checker(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:

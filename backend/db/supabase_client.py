@@ -845,6 +845,12 @@ class DatabaseManager:
         except Exception as e:
             print(f"[DB] claim_images insert notice: {e}")
 
+    def get_claim_image_paths(self, claim_id: str) -> List[str]:
+        if not self.client or not self._is_valid_uuid(claim_id):
+            return []
+        data = self.client.table('claim_images').select('storage_path').eq('claim_id', claim_id).execute().data or []
+        return [row['storage_path'] for row in data]
+
     def save_claim_video(self, video_data: Dict[str, Any]) -> Dict[str, Any]:
         """Record video evidence metadata in memory and Supabase."""
         vid_id = video_data.get("id") or f"vid_{uuid.uuid4().hex[:10]}"

@@ -447,7 +447,7 @@ export const ReturnClaimModal = ({
                 <div className="flex-1 overflow-y-scroll p-4 sm:p-5 space-y-3 bg-paper custom-scrollbar">
                     {sessionExpired && <div role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm">This chat session has expired. Your claim history is preserved. Choose New Inquiry to continue.</div>}
                     {messages.map((msg, idx) => (
-                        <MessageBubble key={idx} message={msg} />
+                        <MessageBubble key={idx} message={msg} sessionId={sessionId} />
                     ))}
                     {!orderId && currentState === 'GREETING' && !sessionExpired && (
                         <div className="bg-white border border-verify-teal/30 rounded-lg p-3 space-y-2">

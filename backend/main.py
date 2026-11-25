@@ -5,7 +5,7 @@ import json
 # Ensure project root is in sys.path when running from inside backend/
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
+from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
@@ -97,6 +97,7 @@ from fastapi import HTTPException
 from fastapi.responses import RedirectResponse, Response
 from pathlib import Path
 from backend.services.evidence_storage import evidence_storage
+from backend.services.media_access import require_media_access
 
 seed_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "seed"))
 
@@ -116,9 +117,11 @@ if os.path.exists(seed_dir):
     app.mount("/seed", StaticFiles(directory=seed_dir), name="seed")
 
 @app.get('/api/media/playback/{filename}')
-def video_playback(filename: str, request: Request):
-    if filename != Path(filename).name or Path(filename).suffix.lower() not in {'.mp4', '.mov'}:
+def video_playback(filename: str, request: Request, claim_id: str | None = None, session_id: str | None = None,
+                   user: dict = Depends(get_current_user)):
+    if filename != Path(filename).name or Path(filename).suffix.lower() not in {'.mp4', '.mov', '.webm'}:
         raise HTTPException(status_code=404, detail='Video evidence not found')
+    require_media_access('playback', filename, user, claim_id, session_id)
     try:
         data = evidence_storage.playback_bytes(filename)
     except FileNotFoundError:
@@ -126,7 +129,7 @@ def video_playback(filename: str, request: Request):
     except Exception:
         raise HTTPException(status_code=503, detail='Video preview could not be prepared. Download the original evidence instead.')
 
-    headers = {'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=300'}
+    headers = {'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store'}
     range_header = request.headers.get('range')
     if range_header:
         try:
@@ -152,15 +155,33 @@ def video_playback(filename: str, request: Request):
     return Response(content=data, media_type='video/mp4', headers=headers)
 
 @app.get('/api/media/{kind}/{filename}')
-def evidence_media(kind: str, filename: str):
+def evidence_media(kind: str, filename: str, claim_id: str | None = None, session_id: str | None = None,
+                   user: dict = Depends(get_current_user)):
     if kind not in {'videos', 'frames', 'images'}:
         raise HTTPException(status_code=404, detail='Evidence not found')
+    require_media_access(kind, filename, user, claim_id, session_id)
     try:
-        return RedirectResponse(evidence_storage.signed_url(kind, filename), status_code=307)
+        return RedirectResponse(evidence_storage.signed_url(kind, filename), status_code=307,
+                                headers={'Cache-Control': 'private, no-store'})
     except ValueError:
         raise HTTPException(status_code=404, detail='Evidence not found')
     except Exception:
         raise HTTPException(status_code=503, detail='Cloud evidence storage is unavailable')
+
+
+@app.get('/api/media-link/{kind}/{filename}')
+def evidence_link(kind: str, filename: str, claim_id: str | None = None, session_id: str | None = None,
+                  user: dict = Depends(get_current_user)):
+    if kind not in {'videos', 'frames', 'images', 'playback'}:
+        raise HTTPException(status_code=404, detail='Evidence not found')
+    require_media_access(kind, filename, user, claim_id, session_id)
+    try:
+        url = evidence_storage.playback_url(filename) if kind == 'playback' else evidence_storage.signed_url(kind, filename)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail='Evidence not found') from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail='Cloud evidence storage is unavailable') from exc
+    return JSONResponse({'url': url}, headers={'Cache-Control': 'private, no-store'})
 
 @app.get("/")
 def root():

@@ -1,18 +1,12 @@
 from fastapi import APIRouter, HTTPException, Query, Depends
 from typing import Optional, List, Dict, Any
-from backend.auth.deps import get_current_user
+from backend.auth.deps import can_view_claim, get_current_user
 from backend.models.claim import ClaimResponse
 from backend.db.supabase_client import db_manager
 from backend.services.video_metadata import enrich_existing_video_metadata
 
 router = APIRouter(prefix="/api/claims", tags=["Claims"])
 
-
-def can_view_claim(claim, user):
-    if user.get('role') in {'agent', 'admin'}:
-        return True
-    customer_id = claim.get('customer_id')
-    return bool(customer_id and user.get('id') and str(customer_id) == str(user['id']))
 
 @router.get("", response_model=List[ClaimResponse])
 def get_claims(status: Optional[str] = Query(None, description="Filter by claim status"), current_user: Dict[str, Any] = Depends(get_current_user)):

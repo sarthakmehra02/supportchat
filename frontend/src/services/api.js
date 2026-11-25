@@ -16,6 +16,14 @@ const authenticatedFetch = createAuthenticatedFetch({
 });
 
 export const api = {
+    async getEvidenceLink(path, { claimId, sessionId, signal }) {
+        const query = new URLSearchParams(claimId ? { claim_id: claimId } : { session_id: sessionId });
+        const endpoint = path.replace(/^\/api\/media\//, '/api/media-link/');
+        const res = await authenticatedFetch(`${endpoint}?${query}`, { signal });
+        if (!res.ok) throw new Error('Evidence unavailable');
+        return (await res.json()).url;
+    },
+
     // ── Chat Endpoints ─────────────────────────────────────────────────────────
     async startChat(customerId, customerEmail, orderId = null, productName = null, orderAmount = null, reset = false) {
         const payload = {

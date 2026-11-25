@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useEvidenceUrl } from './EvidenceImage';
 import {
     Film, Video, CheckCircle2, AlertTriangle, ShieldCheck,
     ScanLine, Layers, Clock, Eye, Sparkles, Maximize2, AlertCircle
 } from 'lucide-react';
 
-function EvidenceFrameImage({ frame, ...props }) {
+function EvidenceFrameImage({ frame, claimId, ...props }) {
     const id = frame.frame_id || frame.id;
     const sources = [...new Set([
         frame.preview_url,
@@ -13,8 +14,12 @@ function EvidenceFrameImage({ frame, ...props }) {
         frame.storage_url, frame.storage_path, frame.frame_url,
     ].filter(Boolean))];
     const [index, setIndex] = useState(0);
+    const { url, failed } = useEvidenceUrl(sources[index], { claimId });
+    useEffect(() => {
+        if (failed) setIndex(i => i + 1);
+    }, [failed, index]);
     if (index >= sources.length) return <span className="text-xs text-slate p-2">Frame preview unavailable</span>;
-    return <img {...props} src={sources[index]} onError={() => setIndex(i => i + 1)} />;
+    return <img {...props} src={url || undefined} onError={() => setIndex(i => i + 1)} />;
 }
 
 export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku }) => {
@@ -56,10 +61,6 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
     const [playbackAttempt, setPlaybackAttempt] = useState(0);
     const [showAllFrames, setShowAllFrames] = useState(false);
 
-    if (!videos || videos.length === 0) {
-        return null;
-    }
-
     const activeVideo = videos[activeVideoIdx] || videos[0];
     const activeVideoFrames = frames.filter(f => f.video_id === activeVideo?.video_id || f.video_id === activeVideo?.id);
     const llmFrames = activeVideoFrames.filter(f => f.selected_for_llm || aiRisk.llm_frame_ids?.includes(f.frame_id));
@@ -68,6 +69,21 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
     const localVideo = originalUrl?.match(/^\/api\/media\/videos\/([^/]+)$/);
     const playbackUrl = localVideo ? `/api/media/playback/${encodeURIComponent(localVideo[1])}` : (activeVideo?.storage_url || originalUrl);
     const videoSource = playbackAttempt === 0 ? playbackUrl : originalUrl;
+    const claimId = claim?.id;
+    const { url: videoUrl, failed: videoLinkFailed } = useEvidenceUrl(videoSource, { claimId });
+    const { url: downloadUrl } = useEvidenceUrl(originalUrl, { claimId });
+    const { url: posterUrl } = useEvidenceUrl(activeVideoFrames[0]?.preview_url || activeVideoFrames[0]?.storage_path, { claimId });
+    const onPlaybackError = useCallback(() => {
+        if (playbackAttempt === 0 && originalUrl && originalUrl !== playbackUrl) {
+            setPlaybackAttempt(1);
+            return;
+        }
+        setPlaybackFailed(true);
+    }, [originalUrl, playbackAttempt, playbackUrl]);
+    useEffect(() => {
+        if (videoLinkFailed) onPlaybackError();
+    }, [onPlaybackError, videoLinkFailed]);
+    if (!videos.length) return null;
     const aiEvaluated = aiRisk.evaluated === true && Number.isFinite(aiRisk.median_synthetic_score)
         && (aiRisk.status === 'COMPLETED' || aiRisk.frame_breakdowns?.some(f => ['PASS', 'FAIL'].includes(f.sightengine_status)));
 
@@ -146,17 +162,11 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                         {(activeVideo?.storage_url || activeVideo?.storage_path || activeVideo?.preview_url || activeVideo?.video_url) ? (
                             <video
                                 key={`${activeVideo?.video_id || activeVideo?.id || activeVideoIdx}:${playbackAttempt}`}
-                                src={videoSource}
-                                poster={activeVideoFrames[0]?.preview_url || activeVideoFrames[0]?.storage_path}
+                                src={videoUrl || undefined}
+                                poster={posterUrl || undefined}
                                 preload="metadata"
                                 playsInline
-                                onError={() => {
-                                    if (playbackAttempt === 0 && originalUrl && originalUrl !== playbackUrl) {
-                                        setPlaybackAttempt(1);
-                                        return;
-                                    }
-                                    setPlaybackFailed(true);
-                                }}
+                                onError={onPlaybackError}
                                 controls
                                 className="w-full max-h-52 object-contain"
                             />
@@ -170,7 +180,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                     </div>
 
                     {playbackFailed && <p role="alert" className="text-xs text-claim-rust">Video preview unavailable. You can download the original evidence below.</p>}
-                    {originalUrl && <a href={originalUrl} download className="text-xs text-agent-blue underline">Download original video</a>}
+                    {downloadUrl && <a href={downloadUrl} download className="text-xs text-agent-blue underline">Download original video</a>}
 
                     <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate bg-paper p-2 rounded border border-slate-border">
                         <div>Size: <span className="text-ink">{((activeVideo?.file_size || 0) / (1024 * 1024)).toFixed(1)} MB</span></div>
@@ -205,6 +215,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                                         {(frm.storage_url || frm.preview_url || frm.storage_path || frm.frame_url) ? (
                                             <EvidenceFrameImage
                                                 frame={frm}
+                                                claimId={claimId}
                                                 alt={`t=${frm.timestamp}s`}
                                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                             />
@@ -419,6 +430,7 @@ export const VideoEvidenceSection = ({ claim, catalogReferenceUrl, catalogSku })
                                 <EvidenceFrameImage
                                     key={selectedFrame.frame_id}
                                     frame={selectedFrame}
+                                    claimId={claimId}
                                     alt="Frame detail"
                                     className="max-h-72 w-full object-contain"
                                 />
