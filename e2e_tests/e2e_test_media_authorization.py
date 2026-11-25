@@ -1,12 +1,16 @@
+import asyncio
+import io
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from e2e_test_backend import app, db_manager
+from backend.routers.chat import MAX_IMAGE_UPLOAD_BYTES, MAX_VIDEO_FILE_SIZE_BYTES, upload_image, upload_video
 from backend.services.evidence_storage import evidence_storage
 from backend.services.redis_service import session_store
 from backend.services.video_task_runner import video_task_runner
 from fastapi.testclient import TestClient
+from fastapi import HTTPException, UploadFile
 
 
 class MediaAuthorization(unittest.TestCase):
@@ -104,6 +108,21 @@ class MediaAuthorization(unittest.TestCase):
                 self.assertEqual(reply.status_code, 403)
         rating = self.client.post('/api/chat/rate-agent', json={'claim_id': self.claim_id, 'agent_id': 'e2e_test_staff', 'rating': 5}, headers=headers)
         self.assertEqual(rating.status_code, 403)
+
+    def test_known_oversized_uploads_are_rejected_before_a_file_read(self):
+        class UnreadableFixture(io.BytesIO):
+            def read(self, *args):
+                raise AssertionError('Oversized upload should not be read')
+
+        user = {'id': 'e2e_test_owner', 'role': 'customer'}
+        sid = 'e2e_test_session'
+        image = UploadFile(UnreadableFixture(), filename='e2e_test_large.png', size=MAX_IMAGE_UPLOAD_BYTES + 1)
+        video = UploadFile(UnreadableFixture(), filename='e2e_test_large.mp4', size=MAX_VIDEO_FILE_SIZE_BYTES + 1)
+        with self.assertRaises(HTTPException) as image_error:
+            asyncio.run(upload_image(session_id=sid, image_url=None, defect_description='', file=image, user=user))
+        with self.assertRaises(HTTPException) as video_error:
+            upload_video(session_id=sid, files=[video], sync=True, defect_description='', user=user)
+        self.assertEqual((image_error.exception.status_code, video_error.exception.status_code), (413, 413))
 
 
 if __name__ == '__main__':

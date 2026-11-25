@@ -223,7 +223,9 @@ async def upload_image(
     filenames = []
 
     if file:
-        image_bytes = await file.read()
+        if file.size is not None and file.size > MAX_IMAGE_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="File too large. Maximum upload size is 8MB.")
+        image_bytes = await file.read(MAX_IMAGE_UPLOAD_BYTES + 1)
         # 1. Enforce 8 MB maximum size limit
         if len(image_bytes) > MAX_IMAGE_UPLOAD_BYTES:
             raise HTTPException(
@@ -306,17 +308,26 @@ def upload_video(
 
     video_payloads = []
     total_duration = 0.0
+    total_upload_bytes = 0
 
     for f in files:
+        size = getattr(f, 'size', None)
+        if size is not None and size > MAX_VIDEO_FILE_SIZE_BYTES:
+            mb = size / (1024 * 1024)
+            raise HTTPException(status_code=413, detail=f"File '{f.filename}' is too large ({mb:.1f}MB). Maximum upload size is {MAX_VIDEO_FILE_SIZE_BYTES // (1024*1024)}MB.")
+        remaining = MAX_BATCH_FILE_SIZE_BYTES - total_upload_bytes
+        if size is not None and size > remaining:
+            raise HTTPException(status_code=413, detail=f"Total video upload size exceeds the {MAX_BATCH_FILE_SIZE_BYTES // (1024*1024)}MB limit.")
+        read_limit = min(MAX_VIDEO_FILE_SIZE_BYTES, remaining) + 1
         if hasattr(f, "file") and hasattr(f.file, "read"):
-            file_bytes = f.file.read()
+            file_bytes = f.file.read(read_limit)
             if hasattr(f.file, "seek"):
                 try:
                     f.file.seek(0)
                 except Exception:
                     pass
         elif hasattr(f, "read"):
-            file_bytes = f.read()
+            file_bytes = f.read(read_limit)
         elif isinstance(f, (bytes, bytearray)):
             file_bytes = bytes(f)
         else:
@@ -329,6 +340,9 @@ def upload_video(
                 status_code=413,
                 detail=f"File '{f.filename}' is too large ({mb:.1f}MB). Maximum upload size is {MAX_VIDEO_FILE_SIZE_BYTES // (1024*1024)}MB."
             )
+        total_upload_bytes += len(file_bytes)
+        if total_upload_bytes > MAX_BATCH_FILE_SIZE_BYTES:
+            raise HTTPException(status_code=413, detail=f"Total video upload size exceeds the {MAX_BATCH_FILE_SIZE_BYTES // (1024*1024)}MB limit.")
 
         # 2. Magic byte check
         is_valid_magic, detected_mime = video_service.validate_magic_bytes(file_bytes)
@@ -351,14 +365,6 @@ def upload_video(
 
         total_duration += val_res.duration
         video_payloads.append((file_bytes, val_res.filename))
-
-    total_upload_bytes = sum(len(video_bytes) for video_bytes, _ in video_payloads)
-    if total_upload_bytes > MAX_BATCH_FILE_SIZE_BYTES:
-        mb = total_upload_bytes / (1024 * 1024)
-        raise HTTPException(
-            status_code=413,
-            detail=f"Total video upload size ({mb:.1f}MB) exceeds the {MAX_BATCH_FILE_SIZE_BYTES // (1024*1024)}MB limit."
-        )
 
     # 4. Total claim duration check
     if total_duration > (MAX_CLAIM_TOTAL_DURATION_SECONDS + 0.15):
