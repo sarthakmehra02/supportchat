@@ -1,15 +1,15 @@
-import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import React, { lazy, Suspense } from 'react';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { AuthProvider } from './context/AuthContext';
 import { ProtectedRoute } from './components/common/ProtectedRoute';
-import { Header } from './components/common/Header';
 import { Login } from './pages/Login';
 import { Signup } from './pages/Signup';
 import { AcceptInvite } from './pages/AcceptInvite';
-import { CustomerOrders } from './pages/CustomerOrders';
-import { CustomerChat } from './pages/CustomerChat';
-import { AgentPortal } from './pages/AgentPortal';
-import { AdminPortal } from './pages/AdminPortal';
+
+const CustomerOrders = lazy(() => import('./pages/CustomerOrders').then(module => ({ default: module.CustomerOrders })));
+const CustomerChat = lazy(() => import('./pages/CustomerChat').then(module => ({ default: module.CustomerChat })));
+const AgentPortal = lazy(() => import('./pages/AgentPortal').then(module => ({ default: module.AgentPortal })));
+const AdminPortal = lazy(() => import('./pages/AdminPortal').then(module => ({ default: module.AdminPortal })));
 
 function AppLayout({ children }) {
     return (
@@ -25,6 +25,7 @@ export function App() {
             <BrowserRouter>
                 <AppLayout>
                     <main className="flex-1 flex flex-col">
+                        <Suspense fallback={<p role="status" className="p-6 text-sm text-slate">Loading…</p>}>
                         <Routes>
                             {/* Public Auth Routes */}
                             <Route path="/login" element={<Login />} />
@@ -81,6 +82,7 @@ export function App() {
                             <Route path="/" element={<Navigate to="/login" replace />} />
                             <Route path="*" element={<Navigate to="/login" replace />} />
                         </Routes>
+                        </Suspense>
                     </main>
                 </AppLayout>
             </BrowserRouter>
