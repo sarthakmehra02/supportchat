@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Dict, Any
 
 class ClaimBase(BaseModel):
@@ -23,6 +23,7 @@ class ClaimResolveRequest(BaseModel):
     refund_amount: Optional[float] = None
 
 class ClaimResponse(ClaimBase):
+    model_config = ConfigDict(from_attributes=True, extra='allow')
     id: str
     image_url: Optional[str] = None
     exif_data: Optional[Dict[str, Any]] = None
@@ -45,7 +46,3 @@ class ClaimResponse(ClaimBase):
     locked_at: Optional[str] = None
     messages: Optional[List[Dict[str, Any]]] = None
     handover_brief: Optional[str] = None
-
-    class Config:
-        from_attributes = True
-        extra = "allow"

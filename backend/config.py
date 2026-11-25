@@ -1,10 +1,15 @@
 import os
 import sys
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, field_validator
 from typing import List, Optional, Any
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(os.path.join(os.path.dirname(__file__), '.env'),
+                  os.path.join(os.path.dirname(__file__), '..', '.env')),
+        extra='ignore',
+    )
     # App Settings
     APP_NAME: str = "Claims Support Platform v2"
     DEBUG: bool = False
@@ -95,12 +100,5 @@ class Settings(BaseSettings):
         print("SECURITY NOTICE: Any NVIDIA or Sightengine keys previously committed to")
         print("codebase files or examples are considered compromised and MUST be rotated.")
         print("="*70 + "\n")
-
-    class Config:
-        env_file = (
-            os.path.join(os.path.dirname(__file__), ".env"),
-            os.path.join(os.path.dirname(__file__), "..", ".env")
-        )
-        extra = "ignore"
 
 settings = Settings()

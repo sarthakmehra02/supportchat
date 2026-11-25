@@ -1,6 +1,7 @@
 import sys
 import os
 import json
+from contextlib import asynccontextmanager
 
 # Ensure project root is in sys.path when running from inside backend/
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -23,10 +24,17 @@ from backend.db.supabase_client import db_manager
 from backend.services.redis_service import session_store
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings.validate_secrets(strict=False)
+    yield
+
+
 app = FastAPI(
     title=settings.APP_NAME,
     description="AI-Powered Customer Refund Claims & Fraud Detection System",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 # CORS Middleware Configuration
@@ -87,10 +95,6 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
     response.headers.setdefault('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
     return response
-
-@app.on_event("startup")
-async def startup_event():
-    settings.validate_secrets(strict=False)
 
 # Register API Routers
 app.include_router(auth.router)
