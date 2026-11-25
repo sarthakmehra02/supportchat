@@ -49,5 +49,24 @@ class OrderAuthorization(unittest.TestCase):
         self.assertIsNone(session_store.get_session(session_id)['order_id'])
 
 
+class QueueResetAuthorization(unittest.TestCase):
+    def test_only_admin_can_clear_claims_and_sessions(self):
+        user = {'id': 'e2e_test_staff', 'role': 'agent'}
+        app.dependency_overrides[get_current_user] = lambda: user
+        self.addCleanup(app.dependency_overrides.clear)
+        with patch.object(db_manager, 'clear_all_claims') as clear_claims, \
+             patch.object(session_store, 'clear_all_sessions') as clear_sessions, \
+             patch.object(db_manager, 'record_audit_log') as audit:
+            client = TestClient(app)
+            self.assertEqual(client.post('/api/agent/reset-queue').status_code, 403)
+            clear_claims.assert_not_called()
+            clear_sessions.assert_not_called()
+            user['role'] = 'admin'
+            self.assertEqual(client.post('/api/agent/reset-queue').status_code, 200)
+            clear_claims.assert_called_once()
+            clear_sessions.assert_called_once()
+            self.assertEqual(audit.call_args.kwargs['actor_id'], user['id'])
+
+
 if __name__ == '__main__':
     unittest.main()

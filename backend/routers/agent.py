@@ -412,7 +412,7 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
     }
 
 @router.post("/reset-queue")
-def reset_claims_queue():
+def reset_claims_queue(admin_user: Dict[str, Any] = Depends(require_role(['admin']))):
     """Wipes all claims, locks, and active sessions for a clean fresh start."""
     try:
         with video_task_runner.claims_reset_guard():
@@ -423,6 +423,10 @@ def reset_claims_queue():
             CLAIM_LOCKS.clear()
     except VideoTaskQueueFull as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    db_manager.record_audit_log(
+        actor_id=admin_user['id'], actor_role='admin', action='RESET_CLAIM_QUEUE',
+        entity_type='claim_queue', entity_id=None,
+    )
     return {
         "status": "success",
         "message": "Claim history, evidence records, chat sessions, locks, and completed video tasks cleared. Orders were preserved."
