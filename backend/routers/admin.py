@@ -130,6 +130,9 @@ def create_agent_with_password(
     """Creates an agent account with a generated temporary password."""
     email = payload.email.lower().strip()
     full_name = payload.full_name.strip()
+    role = (payload.role or 'agent').strip().lower()
+    if role not in {'agent', 'admin'}:
+        raise HTTPException(status_code=422, detail="Staff role must be 'agent' or 'admin'.")
     temp_password = generate_temp_password()
 
     if not db_manager.client:
@@ -139,7 +142,7 @@ def create_agent_with_password(
             action="CREATE_AGENT_WITH_PASSWORD",
             entity_type="agent",
             entity_id=email,
-            after={"email": email, "full_name": full_name, "must_change_password": True}
+            after={"email": email, "full_name": full_name, "role": role, "must_change_password": True}
         )
         return {
             "status": "success",
@@ -156,7 +159,7 @@ def create_agent_with_password(
             "email_confirm": True,
             "user_metadata": {
                 "full_name": full_name,
-                "role": "agent",
+                "role": role,
                 "must_change_password": True
             }
         })
@@ -167,7 +170,7 @@ def create_agent_with_password(
                 "id": user_id,
                 "email": email,
                 "full_name": full_name,
-                "role": "agent",
+                "role": role,
                 "is_active": True,
                 "must_change_password": True
             }).execute()
@@ -178,7 +181,7 @@ def create_agent_with_password(
             action="CREATE_AGENT_WITH_PASSWORD",
             entity_type="agent",
             entity_id=user_id or email,
-            after={"email": email, "full_name": full_name, "must_change_password": True}
+            after={"email": email, "full_name": full_name, "role": role, "must_change_password": True}
         )
 
         return {
