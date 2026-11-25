@@ -70,10 +70,12 @@ class LLMService:
         if not api_key or not api_key.startswith("nvapi-"):
             return None
 
-        model = settings.LLM_MODEL or "mistralai/mistral-7b-instruct-v0.3"
+        primary = settings.LLM_MODEL or "mistralai/mistral-7b-instruct-v0.3"
+        models = [primary]
+        if settings.LLM_FALLBACK_MODEL and settings.LLM_FALLBACK_MODEL != primary:
+            models.append(settings.LLM_FALLBACK_MODEL)
 
         payload = {
-            "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
@@ -84,16 +86,21 @@ class LLMService:
             "Content-Type": "application/json"
         }
 
-        try:
-            with httpx.Client(timeout=6.0) as client:
-                resp = client.post(cls.NIM_API_URL, json=payload, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
-                content = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
-                return content
-        except Exception as e:
-            print(f"[LLMService] NIM call notice ({e}). Falling back.")
-            return None
+        with httpx.Client(timeout=6.0) as client:
+            for model in models:
+                try:
+                    resp = client.post(cls.NIM_API_URL, json={**payload, 'model': model}, headers=headers)
+                    resp.raise_for_status()
+                    content = resp.json()['choices'][0]['message']['content']
+                    return (content.strip() or None) if isinstance(content, str) else None
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code < 500 and exc.response.status_code not in {404, 408}:
+                        return None  # An invalid key or rate limit also affects the fallback model.
+                except httpx.TransportError:
+                    continue
+                except (ValueError, KeyError, IndexError, TypeError):
+                    return None
+        return None
 
     @classmethod
     def extract_intent_and_entities(
