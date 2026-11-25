@@ -228,57 +228,25 @@ class LLMService:
 
     @classmethod
     def answer_policy_question(cls, question: str, policies: Dict[str, Any]) -> str:
-        """
-        Grounded Policy Q&A: Injects company policy rules only into the prompt.
-        Guarded against prompt-injection.
-        """
-        sanitized = cls.sanitize_user_input(question)
-
+        """Answer from configured policy facts without returning generated policy text."""
+        q = cls.sanitize_user_input(question).casefold()
         max_days = policies.get("max_refund_days") or policies.get("refund_window_days") or 30
         max_amount = policies.get("max_refund_amount", 40000)
         eligible = policies.get("eligible_defects", "broken, damaged, missing parts, cracked, leaked, faulty, expired")
 
-        policy_context = (
-            f"- Return / Refund Window: Maximum {max_days} days from the delivery/purchase date.\n"
-            f"- Maximum Automated Claim Cap: ₹{float(max_amount):,.2f}.\n"
-            f"- Eligible Defect Categories: {eligible}.\n"
-            f"- Ineligible Issues: Change of mind, personal dislike, accidental damage not caused during transit.\n"
-            f"- Evidence Requirement: Photographic evidence is mandatory for visual damage or defects.\n"
-            f"- Resolution Turnaround: Approved refunds are processed to original payment within 3-5 business days."
-        )
-
-        system_prompt = (
-            "You are a strict, helpful Claims Policy Assistant for our store.\n"
-            "Answer the customer's question using ONLY the company policy rules below.\n"
-            "If the answer is not contained in these rules, politely inform the customer that "
-            "our support team can review their specific scenario and offer to connect them to a representative.\n"
-            "Keep the answer concise (under 3 sentences), polite, and professional.\n\n"
-            f"COMPANY POLICIES:\n{policy_context}"
-        )
-
-        nim_resp = cls._call_nim([
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": sanitized}
-        ], max_tokens=150, temperature=0.2)
-
-        if nim_resp:
-            return nim_resp
-
-        # Deterministic Grounded Policy Fallback
-        q_lower = sanitized.lower()
-        if "window" in q_lower or "how long" in q_lower or "days" in q_lower:
+        if any(term in q for term in ("processing", "turnaround", "business days", "payment method")):
+            return "Approved refunds process to the original payment method within 3–5 business days."
+        if any(term in q for term in ("window", "how long", "days", "deadline")):
             return f"Under our policy, claims must be submitted within {max_days} days of purchase or delivery."
-        if "photo" in q_lower or "picture" in q_lower or "evidence" in q_lower:
+        if any(term in q for term in ("photo", "picture", "evidence")):
             return "Clear photographic evidence showing the product defect or damage is required to verify all physical claims."
-        if "amount" in q_lower or "limit" in q_lower or "cap" in q_lower or "maximum" in q_lower:
+        if any(term in q for term in ("amount", "limit", "cap", "maximum")):
             return f"Our automated refund policy covers claims up to ₹{float(max_amount):,.2f}. Higher amounts undergo specialist review."
-        if "like" in q_lower or "mind" in q_lower:
+        if any(term in q for term in ("like", "mind", "preference")):
             return "Company policy does not cover return or refund requests due to change of mind or personal preference."
-
-        return (
-            f"Our policy covers eligible defects ({eligible}) reported within {max_days} days of delivery with photo proof. "
-            "Approved refunds process in 3-5 business days."
-        )
+        if any(term in q for term in ("eligible", "defect", "refund policy", "return policy")):
+            return f"Our policy covers eligible defects ({eligible}) reported within {max_days} days of delivery with photo proof."
+        return "That question is outside the policy information I can verify. A support specialist can review your case."
 
     @classmethod
     def generate_handover_brief(
