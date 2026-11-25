@@ -1,6 +1,7 @@
 import secrets
 import string
 import datetime
+import math
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -40,6 +41,28 @@ class ProductCreateUpdateRequest(BaseModel):
     description: str
     price_inr: float
     attributes: Optional[Dict[str, Any]] = None
+
+
+POLICY_INTEGER_LIMITS = {
+    'max_refund_days': (1, None), 'refund_window_days': (1, None),
+    'auto_approval_max_fraud_score': (0, 100), 'auto_reject_min_fraud_score': (0, 100),
+    'repeat_claim_abuse_limit': (0, None), 'max_allowed_claims_for_auto_refund': (0, None),
+}
+POLICY_MONEY_FIELDS = {'max_refund_amount', 'requires_photo_threshold_inr', 'low_value_auto_refund_threshold'}
+
+
+def validate_policy_value(key: str, value: Any):
+    if key in POLICY_INTEGER_LIMITS:
+        minimum, maximum = POLICY_INTEGER_LIMITS[key]
+        valid = type(value) is int and value >= minimum and (maximum is None or value <= maximum)
+    elif key in POLICY_MONEY_FIELDS:
+        valid = type(value) in (int, float) and 0 <= value <= 9999999999 and math.isfinite(value)
+    elif key == 'eligible_defects':
+        valid = isinstance(value, str) and bool(value.strip())
+    else:
+        return
+    if not valid:
+        raise HTTPException(status_code=422, detail=f'Invalid value for policy {key}')
 
 def generate_temp_password(length: int = 12) -> str:
     alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
@@ -386,6 +409,9 @@ def update_policy(
     admin_user: Dict[str, Any] = Depends(require_role(["admin"]))
 ):
     """Updates a single policy threshold and records audit trail."""
+    if payload.key != key:
+        raise HTTPException(status_code=422, detail='Policy key must match the URL')
+    validate_policy_value(key, payload.value)
     before_policies = db_manager.get_policies()
     before_val = before_policies.get(key)
 
