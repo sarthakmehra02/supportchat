@@ -1,8 +1,7 @@
-import os
 from typing import Optional, List, Dict, Any
 from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from backend.config import settings
+from backend.auth import development
 from backend.db.supabase_client import db_manager
 from supabase_auth.errors import AuthApiError
 
@@ -24,18 +23,11 @@ async def get_current_user(
     token = credentials.credentials
 
     # Support dev/test session tokens
-    if any(token.startswith(pfx) for pfx in ["dev_token_", "agent_token_", "mock_jwt_"]):
-        if not settings.ALLOW_DEV_AUTH:
-            raise HTTPException(status_code=401, detail='Development authentication is disabled')
-        role = "admin" if "admin" in token.lower() else ("agent" if "agent" in token.lower() else "customer")
-        return {
-            "id": f"dev_{role}_id",
-            "email": f"{role}@example.com",
-            "full_name": f"System {role.capitalize()}",
-            "role": role,
-            "is_active": True,
-            "must_change_password": False
-        }
+    if token.startswith((development.TOKEN_PREFIX, 'dev_token_', 'agent_token_', 'mock_jwt_')):
+        dev_profile = development.verify(token)
+        if not dev_profile:
+            raise HTTPException(status_code=401, detail='Invalid development session')
+        return dev_profile
 
     # If Supabase client is connected, verify token
     user_id = None

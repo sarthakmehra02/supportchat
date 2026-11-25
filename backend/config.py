@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "Claims Support Platform v2"
     DEBUG: bool = False
     ALLOW_DEV_AUTH: bool = False
+    DEV_AUTH_PASSWORD: str = ''
 
     @field_validator("DEBUG", mode="before")
     @classmethod

@@ -1,41 +1,37 @@
-from fastapi import APIRouter, HTTPException, Depends
+from ipaddress import ip_address
+from secrets import compare_digest
+from typing import Any, Dict
+
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
-from typing import Dict, Any
-from backend.db.supabase_client import db_manager
+
+from backend.auth import development
 from backend.config import settings
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
+
 
 class AgentLoginRequest(BaseModel):
     email: str
     password: str
 
+
 class AgentLoginResponse(BaseModel):
     token: str
     agent: Dict[str, Any]
 
+
 @router.post("/login", response_model=AgentLoginResponse)
-def agent_login(payload: AgentLoginRequest):
-    if not settings.ALLOW_DEV_AUTH:
+def agent_login(payload: AgentLoginRequest, request: Request):
+    try:
+        is_local = bool(request.client and ip_address(request.client.host).is_loopback)
+    except ValueError:
+        is_local = False
+    if not is_local or not development.enabled():
         raise HTTPException(status_code=403, detail='Use Supabase sign-in; development login is disabled')
     email = payload.email.strip().lower()
-    
-    # Check agent in database
-    agent = db_manager.get_agent_by_email(email)
-    
-    # Allow default test agent access or valid db agent
-    if not agent and email in ["agent@support.com", "support.agent@company.com", "admin@company.com"]:
-        agent = {
-            "id": "ag_101_default",
-            "email": email,
-            "name": "Sarah Jenkins",
-            "created_at": "2026-09-01T00:00:00Z"
-        }
-
-    if not agent:
-        raise HTTPException(status_code=401, detail="Unauthorized: Email not registered in support agents database")
-
-    return AgentLoginResponse(
-        token=f"agent_token_{agent['id']}_mock_jwt",
-        agent=agent
-    )
+    agent = development.profile(email)
+    password_matches = compare_digest(payload.password.encode(), settings.DEV_AUTH_PASSWORD.encode())
+    if not password_matches or not agent:
+        raise HTTPException(status_code=401, detail='Invalid development login credentials')
+    return AgentLoginResponse(token=development.issue(email), agent=agent)

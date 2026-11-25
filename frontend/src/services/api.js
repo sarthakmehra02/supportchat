@@ -1,17 +1,12 @@
 import { supabase } from './supabase';
 import { createAuthenticatedFetch } from './authenticatedFetch';
+import { readDevelopmentSession } from './developmentSession';
 
 const API_BASE = '/api';
 
 const authenticatedFetch = createAuthenticatedFetch({
     auth: supabase.auth,
-    getDevToken: () => {
-        if (import.meta.env.VITE_ALLOW_DEV_AUTH !== 'true') return null;
-        try {
-            const profile = JSON.parse(localStorage.getItem('dev_auth_profile'));
-            return profile ? `dev_token_${profile.role || 'customer'}_${profile.id || 'dev'}` : null;
-        } catch (_) { return null; }
-    },
+    getDevToken: () => readDevelopmentSession()?.access_token,
     onExpired: () => window.dispatchEvent(new Event('claims:auth-expired')),
 });
 

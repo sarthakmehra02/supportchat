@@ -37,8 +37,7 @@ def _owned_session(session_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
     state = session_store.get_session(session_id)
     if not state:
         raise HTTPException(status_code=404, detail="Session not found")
-    is_dev = settings.ALLOW_DEV_AUTH and str(user.get("id", "")).startswith("dev_")
-    if not is_dev and str(state.get("customer_id")) != str(user.get("id")):
+    if not user.get('id') or str(state.get("customer_id")) != str(user['id']):
         raise HTTPException(status_code=403, detail="This session belongs to another customer")
     return state
 
@@ -70,8 +69,8 @@ def start_chat(payload: StartSessionRequest, user: Dict[str, Any] = Depends(get_
         if not verified_order:
             raise HTTPException(status_code=404, detail="Order not found")
     session_data = chat_fsm.start_session(
-        customer_id=payload.customer_id if is_dev else user["id"],
-        customer_email=payload.customer_email if is_dev else user.get("email"),
+        customer_id=user["id"],
+        customer_email=user.get("email"),
         order_id=payload.order_id,
         product_name=payload.product_name,
         order_amount=payload.order_amount,
@@ -558,13 +557,12 @@ def rate_agent(payload: AgentRatingRequest, user: Dict[str, Any] = Depends(get_c
     claim = db_manager.get_claim(payload.claim_id)
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
-    is_dev = settings.ALLOW_DEV_AUTH and str(user.get("id", "")).startswith("dev_")
-    if not is_dev and str(claim.get("customer_id")) != str(user.get("id")):
+    if not user.get('id') or str(claim.get("customer_id")) != str(user['id']):
         raise HTTPException(status_code=403, detail="This claim belongs to another customer")
     record = db_manager.submit_agent_rating(
         claim_id=payload.claim_id,
         agent_id=payload.agent_id,
-        customer_id=payload.customer_id if is_dev else user["id"],
+        customer_id=user["id"],
         rating=payload.rating,
         comment=payload.comment
     )
