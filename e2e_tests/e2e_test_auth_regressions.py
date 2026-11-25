@@ -6,6 +6,7 @@ from e2e_test_backend import app, db_manager
 from backend.auth.deps import get_current_user
 from backend.services.redis_service import session_store
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 
 class OrderAuthorization(unittest.TestCase):
@@ -66,6 +67,43 @@ class QueueResetAuthorization(unittest.TestCase):
             clear_claims.assert_called_once()
             clear_sessions.assert_called_once()
             self.assertEqual(audit.call_args.kwargs['actor_id'], user['id'])
+
+
+class WebSocketAuthorization(unittest.TestCase):
+    def setUp(self):
+        self.path = '/ws/chat/e2e_test_socket'
+        self.owner = {'id': 'e2e_test_socket_owner', 'email': 'owner@example.invalid', 'role': 'customer'}
+        self.other = {'id': 'e2e_test_socket_other', 'email': 'other@example.invalid', 'role': 'customer'}
+        accounts = {'e2e_test_owner': self.owner, 'e2e_test_other': self.other}
+
+        def get_user(token):
+            account = accounts.get(token)
+            return SimpleNamespace(user=SimpleNamespace(**account, user_metadata={}) if account else None)
+
+        self.enterContext(patch.object(db_manager, 'client', SimpleNamespace(auth=SimpleNamespace(get_user=get_user))))
+        self.enterContext(patch.object(db_manager, 'get_user_profile', side_effect=lambda ident: next(a for a in accounts.values() if a['id'] == ident)))
+        self.enterContext(patch.object(session_store, '_database_client', return_value=None))
+        self.enterContext(patch.object(session_store, 'memory_store', {}))
+        session_store.set_session('e2e_test_socket', {'customer_id': self.owner['id'], 'session_id': 'e2e_test_socket',
+                                                     'current_state': 'GREETING', 'messages': []})
+        self.client = TestClient(app)
+
+    def test_denies_missing_invalid_and_other_customers_tokens(self):
+        for token in (None, 'e2e_test_invalid', 'e2e_test_other'):
+            with self.subTest(token=token), self.assertRaises(WebSocketDisconnect):
+                headers = {'Authorization': f'Bearer {token}'} if token else {}
+                with self.client.websocket_connect(self.path, headers=headers):
+                    self.fail('Unauthorized WebSocket handshake was accepted')
+
+    def test_socket_requires_existing_session_and_keeps_owner_message_envelopes(self):
+        headers = {'Authorization': 'Bearer e2e_test_owner'}
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(self.path + '_missing', headers=headers):
+                self.fail('An unknown session was accepted')
+        with self.client.websocket_connect(self.path, headers=headers) as socket:
+            socket.send_json({'message': 'What is the return window?'})
+            self.assertEqual(socket.receive_json()['type'], 'typing')
+            self.assertEqual(socket.receive_json()['type'], 'message')
 
 
 if __name__ == '__main__':

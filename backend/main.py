@@ -1,18 +1,21 @@
 import sys
 import os
 import json
-import datetime
 
 # Ensure project root is in sys.path when running from inside backend/
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
+from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.security.utils import get_authorization_scheme_param
 from typing import Dict, List
 
+from backend.auth.deps import get_current_user
 from backend.config import settings
+from backend.models.session import SendMessageRequest
 from backend.routers import chat, claims, agent, auth, admin, products, orders
-from backend.services.llm_service import llm_service
 from backend.services.fraud_detection import fraud_pipeline
 from backend.services.policy_service import policy_engine
 from backend.db.supabase_client import db_manager
@@ -172,88 +175,84 @@ def root():
 # Active WebSocket Connection Manager
 class ConnectionManager:
     def __init__(self):
-        self.active_connections: Dict[str, List[WebSocket]] = {}
+        self.active_connections: Dict[tuple[str, str], List[WebSocket]] = {}
 
-    async def connect(self, session_id: str, websocket: WebSocket):
+    async def connect(self, channel: tuple[str, str], websocket: WebSocket):
         await websocket.accept()
-        if session_id not in self.active_connections:
-            self.active_connections[session_id] = []
-        self.active_connections[session_id].append(websocket)
+        self.active_connections.setdefault(channel, []).append(websocket)
 
-    def disconnect(self, session_id: str, websocket: WebSocket):
-        if session_id in self.active_connections:
-            if websocket in self.active_connections[session_id]:
-                self.active_connections[session_id].remove(websocket)
+    def disconnect(self, channel: tuple[str, str], websocket: WebSocket):
+        connections = self.active_connections.get(channel, [])
+        if websocket in connections:
+            connections.remove(websocket)
+        if not connections:
+            self.active_connections.pop(channel, None)
 
-    async def send_message(self, session_id: str, message_data: dict):
-        if session_id in self.active_connections:
-            for connection in self.active_connections[session_id]:
-                await connection.send_text(json.dumps(message_data))
+    async def send_message(self, channel: tuple[str, str], message_data: dict):
+        for connection in tuple(self.active_connections.get(channel, [])):
+            try:
+                await connection.send_json(message_data)
+            except (WebSocketDisconnect, RuntimeError):
+                self.disconnect(channel, connection)
+
 
 ws_manager = ConnectionManager()
 
+
 @app.websocket("/ws/chat/{session_id}")
 async def websocket_chat_endpoint(websocket: WebSocket, session_id: str):
-    await ws_manager.connect(session_id, websocket)
+    scheme, token = get_authorization_scheme_param(websocket.headers.get('authorization'))
+    if scheme.lower() != 'bearer' or not token:
+        await websocket.close(code=1008)
+        return
+    try:
+        user = await get_current_user(HTTPAuthorizationCredentials(scheme=scheme, credentials=token))
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+    user_id = str(user.get('id') or '')
+
+    def owns_session():
+        state = session_store.get_session(session_id)
+        return bool(user_id and state and str(state.get('customer_id')) == user_id)
+
+    if not await run_in_threadpool(owns_session):
+        await websocket.close(code=1008)
+        return
+
+    channel = (session_id, user_id)
+    await ws_manager.connect(channel, websocket)
     try:
         while True:
             raw_data = await websocket.receive_text()
-            data = json.loads(raw_data)
-            
-            user_text = (data.get("message") or "").strip()
-            state = session_store.get_session(session_id) or {
-                "session_id": session_id,
-                "customer_id": f"cust_{session_id[:8]}",
-                "current_state": "GREETING",
-                "messages": []
-            }
-
-            # Echo receipt & trigger response
-            await ws_manager.send_message(session_id, {
-                "type": "typing",
-                "status": "AI is analyzing..."
+            if len(raw_data) > 65536:
+                await websocket.close(code=1009)
+                return
+            try:
+                data = json.loads(raw_data)
+            except ValueError:
+                data = None
+            if not isinstance(data, dict) or not isinstance(data.get('message'), str):
+                await websocket.close(code=1008)
+                return
+            if not await run_in_threadpool(owns_session):
+                await websocket.close(code=1008)
+                return
+            await ws_manager.send_message(channel, {'type': 'typing', 'status': 'AI is analyzing...'})
+            try:
+                payload = SendMessageRequest(session_id=session_id, message=data['message'])
+                result = await run_in_threadpool(chat.send_message, payload, user)
+            except HTTPException as error:
+                await websocket.send_json({'type': 'error', 'detail': error.detail})
+                continue
+            await ws_manager.send_message(channel, {
+                'type': 'message', 'bot_message': result.bot_message,
+                'current_state': result.current_state, 'session_id': session_id,
             })
-
-            # Process state turn
-            current_state = state.get("current_state", "GREETING")
-
-            state["messages"].append({
-                "sender": "customer",
-                "text": user_text,
-                "timestamp": datetime.datetime.utcnow().isoformat()
-            })
-
-            if current_state == "GREETING":
-                state["order_id"] = user_text
-                state["current_state"] = "COLLECT_PRODUCT"
-            elif current_state == "COLLECT_PRODUCT":
-                state["product_name"] = user_text
-                state["current_state"] = "COLLECT_DEFECT"
-            elif current_state == "COLLECT_DEFECT":
-                state["defect_description"] = user_text
-                state["current_state"] = "REQUEST_PHOTO"
-
-            bot_reply = llm_service.generate_response(state["current_state"], state["messages"], user_text)
-            
-            state["messages"].append({
-                "sender": "bot",
-                "text": bot_reply,
-                "timestamp": datetime.datetime.utcnow().isoformat()
-            })
-
-            session_store.set_session(session_id, state)
-
-            await ws_manager.send_message(session_id, {
-                "type": "message",
-                "bot_message": bot_reply,
-                "current_state": state["current_state"],
-                "session_id": session_id
-            })
-
     except WebSocketDisconnect:
-        ws_manager.disconnect(session_id, websocket)
-    except Exception as e:
-        ws_manager.disconnect(session_id, websocket)
+        pass
+    finally:
+        ws_manager.disconnect(channel, websocket)
 
 if __name__ == "__main__":
     import uvicorn
