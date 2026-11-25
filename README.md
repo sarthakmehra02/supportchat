@@ -172,6 +172,12 @@ npm run dev
 
 Visit `http://localhost:5173` to access the application.
 
+### Local data and health
+
+The API uses Supabase for its relational database and private evidence storage. If the Supabase client is unavailable, the backend can start in a limited mode with in-memory sessions and demo data. Claims in that mode may be mirrored to a local JSON file. `seed_db.py` creates a standalone SQLite seed database for older scripts. The running API does not read it.
+
+`GET /` reports that the process is alive. `GET /ready` probes the Supabase policy table and returns HTTP 503 when the database is unavailable.
+
 ---
 
 ## 🧪 Testing & Evaluation Harness

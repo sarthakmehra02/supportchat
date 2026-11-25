@@ -207,6 +207,18 @@ def root():
         "supabase_configured": db_manager.is_connected
     }
 
+
+@app.get('/ready')
+def readiness():
+    """Report database readiness separately from process liveness."""
+    try:
+        if not db_manager.client:
+            raise RuntimeError('Supabase is not configured')
+        db_manager.client.table('policies').select('key').limit(1).execute()
+    except Exception:
+        return JSONResponse({'status': 'degraded', 'database': 'supabase_unavailable'}, status_code=503)
+    return {'status': 'ready', 'database': 'supabase'}
+
 # Active WebSocket Connection Manager
 class ConnectionManager:
     def __init__(self):
