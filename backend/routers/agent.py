@@ -37,12 +37,13 @@ def is_lock_active(lock_info: Dict[str, Any], ttl_seconds: Optional[int] = None)
 @router.get("/claims", response_model=List[ClaimResponse])
 def get_agent_claims(
     status_filter: Optional[str] = Query("flagged", alias="status", description="Filter claims queue"),
-    current_agent_id: Optional[str] = Query(None, description="Agent ID for my_cases tab")
+    current_agent_id: Optional[str] = Query(None, description="Legacy filter ignored for my_cases"),
+    user: Dict[str, Any] = Depends(require_role(['agent', 'admin'])),
 ):
     """
     Returns claims matching queue tabs:
     - unassigned: in_review/flagged without active agent assignment
-    - my_cases: claims assigned to current_agent_id
+    - my_cases: claims assigned to the authenticated staff member
     - awaiting_customer: claims awaiting customer input
     - resolved: approved or rejected claims
     - flagged / in_review: all claims flagged for review
@@ -118,7 +119,7 @@ def get_agent_claims(
             and c["id"] not in CLAIM_LOCKS
         ]
     elif st == "my_cases":
-        ag_id = current_agent_id or "ag_101"
+        ag_id = user['id']
         return [
             c for c in all_claims 
             if (c.get("agent_id") == ag_id or CLAIM_LOCKS.get(c["id"], {}).get("agent_id") == ag_id)
@@ -145,18 +146,19 @@ def get_agent_claims(
     return [c for c in all_claims if str(c.get("status", "")).lower() == st]
 
 @router.post("/claims/{claim_id}/lock")
-def lock_claim(claim_id: str, payload: ClaimLockRequest):
+def lock_claim(claim_id: str, payload: ClaimLockRequest, user: Dict[str, Any] = Depends(require_role(['agent', 'admin']))):
     """
     Acquires an atomic exclusive lock on a claim for an agent.
     If locked by another agent within TTL, returns 409 Conflict.
     """
+    agent_id, agent_name = user['id'], user.get('full_name') or 'Specialist'
     claim = db_manager.get_claim(claim_id)
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
 
     existing_lock = CLAIM_LOCKS.get(claim_id)
     if existing_lock and is_lock_active(existing_lock):
-        if existing_lock.get("agent_id") != payload.agent_id:
+        if existing_lock.get("agent_id") != agent_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Case is currently locked by {existing_lock.get('agent_name', 'another specialist')}."
@@ -164,33 +166,33 @@ def lock_claim(claim_id: str, payload: ClaimLockRequest):
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     CLAIM_LOCKS[claim_id] = {
-        "agent_id": payload.agent_id,
-        "agent_name": payload.agent_name or "Specialist",
+        "agent_id": agent_id,
+        "agent_name": agent_name,
         "locked_at": now_iso
     }
 
     # Update assigned agent on claim record
     db_manager.update_claim(claim_id, {
-        "agent_id": payload.agent_id,
-        "locked_by": payload.agent_name,
+        "agent_id": agent_id,
+        "locked_by": agent_name,
         "locked_at": now_iso
     })
 
     return _json_safe({
         "status": "locked",
         "claim_id": claim_id,
-        "locked_by": payload.agent_name,
-        "locked_agent_id": payload.agent_id,
+        "locked_by": agent_name,
+        "locked_agent_id": agent_id,
         "locked_at": now_iso,
         "ttl_seconds": LOCK_TTL_SECONDS
     })
 
 @router.post("/claims/{claim_id}/unlock")
-def unlock_claim(claim_id: str, payload: ClaimLockRequest):
+def unlock_claim(claim_id: str, payload: ClaimLockRequest, user: Dict[str, Any] = Depends(require_role(['agent', 'admin']))):
     """Releases the lock on a claim."""
     existing_lock = CLAIM_LOCKS.get(claim_id)
     if existing_lock and is_lock_active(existing_lock):
-        if existing_lock.get("agent_id") != payload.agent_id and payload.agent_id != "admin":
+        if existing_lock.get("agent_id") != user['id'] and user['role'] != 'admin':
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot unlock case: Claim is held by {existing_lock.get('agent_name', 'another specialist')}."
@@ -314,7 +316,7 @@ def get_claim_chat_context(claim_id: str):
     })
 
 @router.post("/claims/{claim_id}/resolve")
-def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
+def resolve_claim(claim_id: str, payload: ClaimResolveRequest, user: Dict[str, Any] = Depends(require_role(['agent', 'admin']))):
     """
     Adjudicates a claim:
     - approve: full refund
@@ -322,6 +324,7 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
     - partial_refund: approved with specific partial amount
     - request_info: marks awaiting_customer and posts question to session
     """
+    agent_id = user['id']
     claim = db_manager.get_claim(claim_id)
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
@@ -334,7 +337,7 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
 
     existing_lock = CLAIM_LOCKS.get(claim_id)
     if existing_lock and is_lock_active(existing_lock):
-        if existing_lock.get("agent_id") != payload.agent_id and payload.agent_id != "admin":
+        if existing_lock.get("agent_id") != agent_id and user['role'] != 'admin':
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot resolve case: Claim is actively locked by {existing_lock.get('agent_name', 'another specialist')}."
@@ -351,14 +354,14 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
 
     if action in ["approve", "agent_approved"]:
         new_status = "agent_approved"
-        resolution_msg = f"Approved in full (₹{float(refund_amount):,.2f}) by Specialist ({payload.agent_id})."
+        resolution_msg = f"Approved in full (₹{float(refund_amount):,.2f}) by Specialist ({agent_id})."
     elif action in ["reject", "agent_rejected"]:
         new_status = "agent_rejected"
-        resolution_msg = f"Declined by Specialist ({payload.agent_id}). Reason: {payload.agent_notes or 'Defect unverified'}"
+        resolution_msg = f"Declined by Specialist ({agent_id}). Reason: {payload.agent_notes or 'Defect unverified'}"
     elif action == "partial_refund":
         new_status = "partially_refunded"
         refund_amount = float(payload.refund_amount or (refund_amount * 0.5))
-        resolution_msg = f"Partial refund of ₹{refund_amount:,.2f} granted by Specialist ({payload.agent_id})."
+        resolution_msg = f"Partial refund of ₹{refund_amount:,.2f} granted by Specialist ({agent_id})."
     elif action == "request_info":
         new_status = "awaiting_customer"
         resolution_msg = f"Specialist requested additional clarification: {payload.agent_notes}"
@@ -366,7 +369,7 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
     # Update database record
     updated_claim = db_manager.update_claim(claim_id, {
         "status": new_status,
-        "agent_id": payload.agent_id,
+        "agent_id": agent_id,
         "agent_notes": payload.agent_notes or "",
         "resolution": resolution_msg,
         "refund_amount": refund_amount
@@ -393,8 +396,8 @@ def resolve_claim(claim_id: str, payload: ClaimResolveRequest):
 
     # Record in audit log
     db_manager.record_audit_log(
-        actor_id=payload.agent_id,
-        actor_role="agent",
+        actor_id=agent_id,
+        actor_role=user['role'],
         action=f"CLAIM_{action.upper()}",
         entity_type="claim",
         entity_id=claim_id,

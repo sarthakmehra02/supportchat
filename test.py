@@ -481,7 +481,7 @@ def test_agent_message_delivery():
         agent_name="Sarah Jenkins",
         message="Hello! I have reviewed your evidence photo and I am approving your refund."
     )
-    res = send_agent_message(req)
+    res = send_agent_message(req, user={'id': req.agent_id, 'full_name': req.agent_name, 'role': 'agent'})
     assert res["status"] == "success"
     assert res["message"]["sender"] == "agent"
     assert res["message"]["text"] == req.message

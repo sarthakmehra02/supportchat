@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from e2e_test_backend import app, db_manager
 from backend.auth.deps import get_current_user
+from backend.routers.agent import CLAIM_LOCKS
 from backend.services.redis_service import session_store
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -67,6 +68,35 @@ class QueueResetAuthorization(unittest.TestCase):
             clear_claims.assert_called_once()
             clear_sessions.assert_called_once()
             self.assertEqual(audit.call_args.kwargs['actor_id'], user['id'])
+
+
+class AgentActorBinding(unittest.TestCase):
+    def test_case_actions_use_the_authenticated_actor(self):
+        user = {'id': 'e2e_test_agent_a', 'full_name': 'Agent A', 'role': 'agent'}
+        claim_id = 'e2e_test_agent_claim'
+        session_id = 'e2e_test_agent_session'
+        app.dependency_overrides[get_current_user] = lambda: user
+        self.addCleanup(app.dependency_overrides.clear)
+        self.addCleanup(CLAIM_LOCKS.pop, claim_id, None)
+        claim = {'id': claim_id, 'status': 'flagged', 'refund_amount': 100}
+        session = {'claim_id': claim_id, 'messages': []}
+        with patch.object(db_manager, 'get_claim', return_value=claim), patch.object(db_manager, 'update_claim'), \
+             patch.object(session_store, 'get_session', return_value=session), patch.object(session_store, 'set_session'):
+            client = TestClient(app)
+            case = f'/api/agent/claims/{claim_id}'
+            actor = {'agent_id': user['id'], 'agent_name': 'Agent A'}
+            self.assertEqual(client.post(case + '/lock', json=actor).status_code, 200)
+            user.update(id='e2e_test_agent_b', full_name='Agent B')
+            for action in ('lock', 'unlock', 'resolve'):
+                with self.subTest(action=action):
+                    self.assertEqual(client.post(case + '/' + action, json={**actor, 'action': 'approve'}).status_code, 409)
+            message = {**actor, 'session_id': session_id, 'message': 'e2e_test_reply'}
+            self.assertEqual(client.post('/api/chat/agent-message', json=message).status_code, 409)
+            user.update(role='admin')
+            reply = client.post('/api/chat/agent-message', json=message)
+            self.assertEqual(reply.status_code, 200)
+            self.assertEqual(reply.json()['message']['agent_id'], user['id'])
+            self.assertEqual(reply.json()['message']['agent_name'], user['full_name'])
 
 
 class WebSocketAuthorization(unittest.TestCase):

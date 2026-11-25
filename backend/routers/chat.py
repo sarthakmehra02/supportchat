@@ -509,7 +509,7 @@ def send_agent_message(payload: AgentMessageRequest, user: Dict[str, Any] = Depe
         from backend.routers.agent import CLAIM_LOCKS, is_lock_active
         lock_info = CLAIM_LOCKS.get(claim_id)
         if lock_info and is_lock_active(lock_info):
-            if lock_info.get("agent_id") != payload.agent_id and payload.agent_id != "admin":
+            if lock_info.get("agent_id") != user['id'] and user['role'] != 'admin':
                 raise HTTPException(
                     status_code=409,
                     detail=f"This case is currently locked by {lock_info.get('agent_name', 'another specialist')}. Only the locking specialist can send messages."
@@ -518,8 +518,8 @@ def send_agent_message(payload: AgentMessageRequest, user: Dict[str, Any] = Depe
     msg_record = {
         "sender": "agent",
         "text": payload.message,
-        "agent_id": payload.agent_id,
-        "agent_name": payload.agent_name,
+        "agent_id": user['id'],
+        "agent_name": user.get('full_name') or 'Specialist',
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
     }
     state["messages"].append(msg_record)
