@@ -4,4 +4,5 @@ const CLOSED_CLAIM_STATUSES = new Set([
     'partially_refunded',
 ]);
 
+/** @param {unknown} status */
 export const isClaimClosed = (status) => CLOSED_CLAIM_STATUSES.has(String(status || '').toLowerCase());

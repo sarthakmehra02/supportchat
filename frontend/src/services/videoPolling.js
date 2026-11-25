@@ -1,4 +1,5 @@
 // Poll sequentially: no overlapping requests and exactly one completion.
+/** @param {(signal?: AbortSignal) => Promise<{status: string, result?: object, error?: string}>} fetchStatus @param {{onProgress?: (status: {status: string, result?: object, error?: string}) => void, signal?: AbortSignal, intervalMs?: number, timeoutMs?: number}} [options] */
 export async function waitForVideoTask(fetchStatus, { onProgress, signal, intervalMs = 1500, timeoutMs = 900000 } = {}) {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
@@ -10,7 +11,7 @@ export async function waitForVideoTask(fetchStatus, { onProgress, signal, interv
         if (status.status === 'FAILED') throw new Error(status.error || 'Video verification failed');
         await new Promise((resolve, reject) => {
             const cancel = () => { clearTimeout(timer); reject(new DOMException('Cancelled', 'AbortError')); };
-            const timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve(); }, intervalMs);
+            const timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve(undefined); }, intervalMs);
             signal?.addEventListener('abort', cancel, { once: true });
         });
     }

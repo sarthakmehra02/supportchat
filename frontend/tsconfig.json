@@ -1,0 +1,16 @@
+{
+    "compilerOptions": {
+        "allowJs": true,
+        "checkJs": true,
+        "noEmit": true,
+        "target": "ES2022",
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        "skipLibCheck": true
+    },
+    "include": [
+        "src/services/claimStatus.js",
+        "src/services/agentPolling.js",
+        "src/services/videoPolling.js"
+    ]
+}
