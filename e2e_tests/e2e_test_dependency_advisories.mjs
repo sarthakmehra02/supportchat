@@ -6,6 +6,8 @@ const minimum = {
     vite: [8, 3, 8],
     esbuild: [0, 25, 0],
     'postcss-selector-parser': [6, 1, 5],
+    'react-router': [7, 18, 7],
+    'react-router-dom': [7, 18, 7],
 };
 const dependency = process.argv[2];
 assert.ok(minimum[dependency], `No baseline assertion for ${dependency}`);
