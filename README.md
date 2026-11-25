@@ -151,8 +151,14 @@ cd "Support chat"
 # Install Python dependencies
 pip install fastapi uvicorn pydantic pydantic-settings pillow imagehash requests exifread supabase pyjwt python-multipart
 
-# Configure environment variables
-# Edit backend/.env with your NVIDIA_NIM_API_KEY and SUPABASE credentials
+# Create private local config files from the committed templates:
+# PowerShell: Copy-Item backend/.env.example backend/.env; Copy-Item frontend/.env.example frontend/.env
+# macOS/Linux: cp backend/.env.example backend/.env && cp frontend/.env.example frontend/.env
+# Fill backend/.env with your Supabase URL, anon key, and service-role key.
+# Fill frontend/.env with the Supabase URL and anon key only; never put service-role or NVIDIA keys there.
+# Add NVIDIA_NIM_API_KEY to backend/.env to enable AI features.
+# Leave Sightengine fields blank; this project does not need them for startup.
+# These local .env files are ignored by Git; do not commit or upload them.
 
 # Run FastAPI backend server (Port 8001)
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8001 --reload
@@ -164,7 +170,7 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8001 --reload
 cd frontend
 
 # Install Node dependencies
-npm install
+npm ci
 
 # Start Vite React development server (Port 5173)
 npm run dev
@@ -186,7 +192,7 @@ The Vercel frontend proxies HTTP API and catalog requests to Render. The browser
 
 Use `python -m scripts.run_dev` to start the API on `http://127.0.0.1:8001` and Vite on `http://127.0.0.1:5173`. Use `--backend-port` to choose an alternate API port. The runner passes the selected address to Vite.
 
-Use verified Supabase sessions for the hosted app. For local test personas without Supabase, bind the backend to loopback, leave `SUPABASE_URL` empty, and set `ALLOW_DEV_AUTH=true`, a private `DEV_AUTH_PASSWORD`, and `VITE_ALLOW_DEV_AUTH=true`. Supply the configured password for a seeded test persona. Production browser builds disable this mode.
+Use verified Supabase sessions for the hosted app. For local test personas without Supabase, bind the backend to loopback, leave `SUPABASE_URL` empty, and set `ALLOW_DEV_AUTH=true`, a private `DEV_AUTH_PASSWORD`, and `VITE_ALLOW_DEV_AUTH=true`. Use the configured password with a seeded email such as `admin@example.com`, `agent1@example.com`, or `customer1@example.com`. Production browser builds disable this mode.
 
 ---
 
