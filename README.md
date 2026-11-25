@@ -15,7 +15,7 @@ flowchart TD
         AD["Admin Console & Telemetry (/admin)"]
     end
 
-    subgraph API Layer ["FastAPI Backend (Port 8000)"]
+    subgraph API Layer ["FastAPI Backend (Port 8001)"]
         RL["Rate Limiting Middleware (120 req/min)"]
         AUTH["Role-Based Access Control (JWT / Dev Tokens)"]
         FSM["Chat Finite State Machine (/api/chat)"]
@@ -141,7 +141,7 @@ Built with a tactile, document-oriented aesthetic:
 
 ### 1. Prerequisites
 - Python 3.10+
-- Node.js 18+ & npm
+- Node.js 22.12+ and npm
 
 ### 2. Backend Setup
 ```bash
@@ -154,8 +154,8 @@ pip install fastapi uvicorn pydantic pydantic-settings pillow imagehash requests
 # Configure environment variables
 # Edit backend/.env with your NVIDIA_NIM_API_KEY and SUPABASE credentials
 
-# Run FastAPI backend server (Port 8000)
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+# Run FastAPI backend server (Port 8001)
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8001 --reload
 ```
 
 ### 3. Frontend Setup
@@ -181,6 +181,12 @@ The API uses Supabase for its relational database and private evidence storage. 
 ### Deployment routing
 
 The Vercel frontend proxies HTTP API and catalog requests to Render. The browser UI uses authenticated HTTP for claims chat. WebSocket clients connect directly to `wss://claimspro-api.onrender.com/ws/chat/{session_id}` using the `Authorization: Bearer <access_token>` handshake header. Create the session through `POST /api/chat/start` first and connect as its owner. The local Vite server proxies the same path to the local backend.
+
+### Local startup
+
+Use `python -m scripts.run_dev` to start the API on `http://127.0.0.1:8001` and Vite on `http://127.0.0.1:5173`. Use `--backend-port` to choose an alternate API port. The runner passes the selected address to Vite.
+
+Use verified Supabase sessions for the hosted app. For local test personas without Supabase, bind the backend to loopback, leave `SUPABASE_URL` empty, and set `ALLOW_DEV_AUTH=true`, a private `DEV_AUTH_PASSWORD`, and `VITE_ALLOW_DEV_AUTH=true`. Supply the configured password for a seeded test persona. Production browser builds disable this mode.
 
 ---
 

@@ -22,7 +22,7 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return v.lower().strip() in ("true", "1", "t", "yes", "y", "debug", "dev")
         return bool(v)
-    PORT: int = 8000
+    PORT: int = 8001
     HOST: str = "0.0.0.0"
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
