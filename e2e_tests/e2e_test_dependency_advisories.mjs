@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const minimum = { 'source-map-js': [1, 2, 4], vite: [8, 3, 8], esbuild: [0, 25, 0] };
+const minimum = {
+    'source-map-js': [1, 2, 4],
+    vite: [8, 3, 8],
+    esbuild: [0, 25, 0],
+    'postcss-selector-parser': [6, 1, 5],
+};
 const dependency = process.argv[2];
 assert.ok(minimum[dependency], `No baseline assertion for ${dependency}`);
 const lockfile = JSON.parse(readFileSync(new URL('../frontend/package-lock.json', import.meta.url), 'utf8'));
