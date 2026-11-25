@@ -124,6 +124,13 @@ def send_message(payload: SendMessageRequest, user: Dict[str, Any] = Depends(get
 
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 
+
+def _rollback_images(filenames):
+    try:
+        evidence_storage.remove('images', filenames)
+    except Exception:
+        print('[Evidence] Could not remove files from a failed photo upload.')
+
 @router.post("/upload-photos")
 async def upload_photos(
     session_id: str = Form(...),
@@ -143,7 +150,7 @@ async def upload_photos(
 
     from backend.services.image_forensics import ImageForensicsEngine
     extensions = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
-    photos = []
+    validated = []
     total_size = 0
     for upload in files:
         content = await upload.read(MAX_IMAGE_UPLOAD_BYTES + 1)
@@ -157,11 +164,18 @@ async def upload_photos(
         valid, detected_mime = ImageForensicsEngine.validate_magic_bytes(content)
         if not valid:
             raise HTTPException(status_code=400, detail="A captured photo did not pass image validation. Please retake it.")
-        try:
-            url = evidence_storage.put("images", f"img_{uuid.uuid4().hex}{extensions[detected_mime]}", content, detected_mime)
-        except Exception:
-            raise HTTPException(status_code=503, detail="Cloud image storage is unavailable. No local copy was saved; please retry.")
-        photos.append((content, url))
+        validated.append((content, detected_mime))
+
+    photos = []
+    filenames = []
+    try:
+        for content, mime in validated:
+            name = f'img_{uuid.uuid4().hex}{extensions[mime]}'
+            filenames.append(name)
+            photos.append((content, evidence_storage.put('images', name, content, mime)))
+    except Exception as exc:
+        _rollback_images(filenames)
+        raise HTTPException(status_code=503, detail='Cloud image storage is unavailable. No local copy was saved; please retry.') from exc
 
     if defect_description:
         state["defect_description"] = defect_description
@@ -171,13 +185,15 @@ async def upload_photos(
         })
         session_store.set_session(session_id, state)
 
-    result = chat_fsm.handle_image_submission(
-        session_id=session_id,
-        image_bytes=photos[0][0],
-        image_url=photos[0][1],
-        photo_evidence=photos,
-    )
+    try:
+        result = chat_fsm.handle_image_submission(
+            session_id=session_id, image_bytes=photos[0][0], image_url=photos[0][1], photo_evidence=photos,
+        )
+    except Exception:
+        _rollback_images(filenames)
+        raise
     if "error" in result:
+        _rollback_images(filenames)
         raise HTTPException(status_code=400, detail=result["error"])
     return result
 
@@ -198,9 +214,13 @@ async def upload_image(
 
     if not file and image_url and image_url not in (state.get('image_url'), *(state.get('image_urls') or ())):
         raise HTTPException(status_code=400, detail='Use an uploaded image from this session.')
+    defect_description = defect_description.strip()
+    if len(defect_description) > 2000:
+        raise HTTPException(status_code=422, detail="Defect description must be 2,000 characters or fewer.")
 
     image_bytes = None
     final_image_url = image_url
+    filenames = []
 
     if file:
         image_bytes = await file.read()
@@ -221,10 +241,13 @@ async def upload_image(
             )
 
         extension = {'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp'}[detected_mime]
+        name = f'img_{uuid.uuid4().hex}{extension}'
+        filenames.append(name)
         try:
-            final_image_url = evidence_storage.put('images', f'img_{uuid.uuid4().hex}{extension}', image_bytes, detected_mime)
-        except Exception:
-            raise HTTPException(status_code=503, detail='Cloud image storage unavailable. Please retry; no local file was saved.')
+            final_image_url = evidence_storage.put('images', name, image_bytes, detected_mime)
+        except Exception as exc:
+            _rollback_images(filenames)
+            raise HTTPException(status_code=503, detail='Cloud image storage unavailable. Please retry; no local file was saved.') from exc
 
     if not final_image_url:
         raise HTTPException(status_code=400, detail="Defect image evidence is required.")
@@ -233,9 +256,6 @@ async def upload_image(
     if final_image_url and (".." in final_image_url or "\\.." in final_image_url):
         raise HTTPException(status_code=400, detail="Invalid image path syntax.")
 
-    defect_description = defect_description.strip()
-    if len(defect_description) > 2000:
-        raise HTTPException(status_code=422, detail="Defect description must be 2,000 characters or fewer.")
     if defect_description:
         state["defect_description"] = defect_description
         state.setdefault("messages", []).append({
@@ -245,13 +265,14 @@ async def upload_image(
         })
         session_store.set_session(session_id, state)
 
-    res = chat_fsm.handle_image_submission(
-        session_id=session_id,
-        image_bytes=image_bytes,
-        image_url=final_image_url
-    )
+    try:
+        res = chat_fsm.handle_image_submission(session_id=session_id, image_bytes=image_bytes, image_url=final_image_url)
+    except Exception:
+        _rollback_images(filenames)
+        raise
 
     if "error" in res:
+        _rollback_images(filenames)
         raise HTTPException(status_code=400, detail=res["error"])
 
     return res

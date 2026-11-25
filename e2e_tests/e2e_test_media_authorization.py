@@ -74,6 +74,16 @@ class MediaAuthorization(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         submit.assert_not_called()
 
+    def test_partial_photo_storage_failure_rolls_back_only_this_request(self):
+        image = b'\x89PNG\r\n\x1a\n' + b'e2e_test_fixture'
+        files = [('files', (f'e2e_test_photo_{index}.png', image, 'image/png')) for index in range(3)]
+        with patch.object(evidence_storage, 'put', side_effect=[self.image, OSError('synthetic write failure')]) as put, \
+             patch.object(evidence_storage, 'remove') as remove:
+            response = self.client.post('/api/chat/upload-photos', headers={'Authorization': 'Bearer owner'},
+                                        data={'session_id': 'e2e_test_session'}, files=files)
+        self.assertEqual(response.status_code, 503)
+        remove.assert_called_once_with('images', [call.args[1] for call in put.call_args_list])
+
     def test_customer_ownership_on_other_claim_and_session_routes(self):
         sid = 'e2e_test_session'
         headers = {'Authorization': 'Bearer other'}

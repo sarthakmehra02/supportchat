@@ -31,6 +31,10 @@ class EvidenceStorage:
     def download(self, kind, filename):
         return self.bucket().download(self.key(kind, filename))
 
+    def remove(self, kind, filenames):
+        if filenames:
+            self.bucket().remove([self.key(kind, name) for name in filenames])
+
     def signed_url(self, kind, filename):
         result = self.bucket().create_signed_url(self.key(kind, filename), 900)
         return result.get('signedURL') or result['signedUrl']

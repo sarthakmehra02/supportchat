@@ -8,6 +8,7 @@ and seamless handover to human agents.
 
 import uuid
 import datetime
+from copy import deepcopy
 from typing import Dict, Any, Optional, Tuple, List
 from backend.services.redis_service import session_store
 from backend.services.llm_service import llm_service
@@ -534,7 +535,7 @@ class ChatFSM:
         applies Decision Matrix, transitions FSM to RESOLUTION or ESCALATED,
         and generates an AI handover brief if flagged.
         """
-        state = session_store.get_session(session_id)
+        state = deepcopy(session_store.get_session(session_id))
         if not state:
             return {"error": "Session not found"}
 
@@ -650,16 +651,16 @@ class ChatFSM:
             "refund_amount": amt,
             "policy_check": policy_results
         }
+        # Generate Handover Brief if escalated
+        if next_state == "ESCALATED":
+            brief = llm_service.generate_handover_brief(claim_data, state.get("messages", []))
+            state["handover_brief"] = brief
+
         claim_rec = db_manager.create_claim(claim_data)
         if final_urls:
             db_manager.save_claim_images(claim_rec["id"], final_urls, state.get("customer_id", ""))
         state["claim_id"] = claim_rec["id"]
         state["current_state"] = next_state
-
-        # Generate Handover Brief if escalated
-        if next_state == "ESCALATED":
-            brief = llm_service.generate_handover_brief(claim_data, state.get("messages", []))
-            state["handover_brief"] = brief
 
         # Add resolution message to messages
         state["messages"].append({
