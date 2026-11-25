@@ -1,7 +1,7 @@
 import os
 import sys
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from typing import List, Optional, Any
 
 class Settings(BaseSettings):
@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
     SUPABASE_ANON_KEY: str = os.getenv("SUPABASE_ANON_KEY", "")
     SUPABASE_SERVICE_ROLE_KEY: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+
+    # Optional remote session cache
+    UPSTASH_REDIS_URL: str = ''
+    UPSTASH_REDIS_TOKEN: SecretStr = SecretStr('')
 
     @property
     def cors_origin_list(self) -> List[str]:

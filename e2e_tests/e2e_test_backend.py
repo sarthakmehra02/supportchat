@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 for key in ('SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY',
-            'DATABASE_URL', 'NVIDIA_NIM_API_KEY'):
+            'DATABASE_URL', 'NVIDIA_NIM_API_KEY', 'UPSTASH_REDIS_URL', 'UPSTASH_REDIS_TOKEN'):
     os.environ[key] = ''
 for suffix in ('', '_2', '_3'):
     for field in ('USER', 'SECRET'):

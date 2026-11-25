@@ -11,9 +11,7 @@ class SessionStateStore:
     Keyed by session_id.
     """
     def __init__(self):
-        upstash_url = getattr(settings, "UPSTASH_REDIS_URL", "")
-        upstash_token = getattr(settings, "UPSTASH_REDIS_TOKEN", "")
-        self.use_upstash = bool(upstash_url and upstash_token)
+        self.use_upstash = bool(settings.UPSTASH_REDIS_URL and settings.UPSTASH_REDIS_TOKEN.get_secret_value())
         self.memory_store: Dict[str, Dict[str, Any]] = {}
         if self.use_upstash:
             print("[RedisService] Connected to Upstash Redis.")
@@ -81,7 +79,7 @@ class SessionStateStore:
         if self.use_upstash:
             try:
                 url = f"{settings.UPSTASH_REDIS_URL.rstrip('/')}/get/session:{session_id}"
-                headers = {"Authorization": f"Bearer {settings.UPSTASH_REDIS_TOKEN}"}
+                headers = {"Authorization": f"Bearer {settings.UPSTASH_REDIS_TOKEN.get_secret_value()}"}
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     data = json.loads(resp.read().decode('utf-8'))
@@ -109,7 +107,7 @@ class SessionStateStore:
                 serialized = json.dumps(state_dict)
                 url = f"{settings.UPSTASH_REDIS_URL.rstrip('/')}/set/session:{session_id}"
                 headers = {
-                    "Authorization": f"Bearer {settings.UPSTASH_REDIS_TOKEN}",
+                    "Authorization": f"Bearer {settings.UPSTASH_REDIS_TOKEN.get_secret_value()}",
                     "Content-Type": "application/json"
                 }
                 req = urllib.request.Request(url, data=serialized.encode('utf-8'), headers=headers, method="POST")
@@ -128,7 +126,7 @@ class SessionStateStore:
         if self.use_upstash:
             try:
                 url = f"{settings.UPSTASH_REDIS_URL.rstrip('/')}/del/session:{session_id}"
-                headers = {"Authorization": f"Bearer {settings.UPSTASH_REDIS_TOKEN}"}
+                headers = {"Authorization": f"Bearer {settings.UPSTASH_REDIS_TOKEN.get_secret_value()}"}
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     pass
