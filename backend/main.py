@@ -79,6 +79,15 @@ async def rate_limiting_middleware(request: Request, call_next):
     response = await call_next(request)
     return response
 
+
+@app.middleware('http')
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    response.headers.setdefault('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
+    return response
+
 @app.on_event("startup")
 async def startup_event():
     settings.validate_secrets(strict=False)
