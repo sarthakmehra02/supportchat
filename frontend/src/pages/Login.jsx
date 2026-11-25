@@ -38,11 +38,6 @@ export const Login = () => {
         }
     };
 
-    const fillDemo = (demoEmail) => {
-        setEmail(demoEmail);
-        setPassword('Test@1234!');
-    };
-
     return (
         <div className="min-h-screen bg-paper flex items-center justify-center p-6 text-ink">
             <div className="w-full max-w-md">
@@ -121,39 +116,6 @@ export const Login = () => {
                             {loading ? 'Authenticating...' : 'Sign in'}
                         </button>
                     </form>
-
-                    {/* Quick fill accounts for testing */}
-                    <div className="mt-6 pt-5 border-t border-slate-border">
-                        <p className="text-xs font-medium text-slate mb-2.5">
-                            Demo Accounts
-                        </p>
-                        <div className="grid grid-cols-3 gap-2">
-                            <button
-                                type="button"
-                                onClick={() => fillDemo('customer1@example.com')}
-                                className="text-left px-2.5 py-2 border border-slate-border rounded-md hover:bg-slate-hover transition-colors"
-                            >
-                                <span className="block text-xs font-medium text-verify-teal">Customer</span>
-                                <span className="block text-[11px] font-mono text-slate truncate">customer1</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => fillDemo('agent1@example.com')}
-                                className="text-left px-2.5 py-2 border border-slate-border rounded-md hover:bg-slate-hover transition-colors"
-                            >
-                                <span className="block text-xs font-medium text-agent-blue">Agent</span>
-                                <span className="block text-[11px] font-mono text-slate truncate">agent1</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => fillDemo('admin@example.com')}
-                                className="text-left px-2.5 py-2 border border-slate-border rounded-md hover:bg-slate-hover transition-colors"
-                            >
-                                <span className="block text-xs font-medium text-claim-rust">Admin</span>
-                                <span className="block text-[11px] font-mono text-slate truncate">admin</span>
-                            </button>
-                        </div>
-                    </div>
 
                     <div className="mt-6 pt-4 border-t border-slate-border text-left">
                         <Link to="/signup" className="text-xs text-verify-teal hover:underline font-medium">
