@@ -1,0 +1,53 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from e2e_test_backend import app, db_manager
+from backend.auth.deps import get_current_user
+from backend.services.redis_service import session_store
+from fastapi.testclient import TestClient
+
+
+class OrderAuthorization(unittest.TestCase):
+    def setUp(self):
+        self.customer = {'id': 'e2e_test_customer', 'email': 'e2e_test_customer@example.invalid', 'role': 'customer'}
+        self.other = {**self.customer, 'id': 'e2e_test_other', 'email': 'e2e_test_other@example.invalid'}
+        self.user = self.customer
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        self.addCleanup(app.dependency_overrides.clear)
+        self.client = TestClient(app)
+        self.order_id = 'ORD-E2E-AUTH'
+        self.row = {'id': self.order_id, 'order_number': self.order_id, 'customer_id': self.customer['id'],
+                    'order_items': [], 'status': 'delivered'}
+        database = MagicMock()
+        query = database.table.return_value.select.return_value
+        query.eq.return_value = query
+        query.single.return_value.execute.return_value = SimpleNamespace(data=self.row)
+        self.enterContext(patch.object(db_manager, 'client', database))
+        self.enterContext(patch.object(db_manager, 'get_policies', return_value={}))
+        self.enterContext(patch.object(session_store, '_database_client', return_value=None))
+        self.enterContext(patch.object(session_store, 'memory_store', {}))
+
+    def test_order_detail_requires_customer_ownership(self):
+        self.assertEqual(self.client.get(f'/api/orders/{self.order_id}').status_code, 200)
+        self.user = self.other
+        self.assertEqual(self.client.get(f'/api/orders/{self.order_id}').status_code, 404)
+
+    def test_direct_chat_start_requires_customer_ownership(self):
+        body = {'order_id': self.order_id, 'reset': True}
+        self.assertEqual(self.client.post('/api/chat/start', json=body).status_code, 200)
+        self.user = self.other
+        self.assertEqual(self.client.post('/api/chat/start', json=body).status_code, 404)
+
+    def test_chat_message_cannot_bind_another_customers_order(self):
+        self.user = self.other
+        response = self.client.post('/api/chat/start', json={}).json()
+        session_id = response['session_id']
+        message = self.client.post('/api/chat/message', json={'session_id': session_id, 'message': self.order_id})
+        self.assertEqual(message.status_code, 200)
+        self.assertEqual(message.json()['current_state'], 'GREETING')
+        self.assertIsNone(session_store.get_session(session_id)['order_id'])
+
+
+if __name__ == '__main__':
+    unittest.main()

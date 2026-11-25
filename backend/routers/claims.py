@@ -11,8 +11,8 @@ router = APIRouter(prefix="/api/claims", tags=["Claims"])
 def can_view_claim(claim, user):
     if user.get('role') in {'agent', 'admin'}:
         return True
-    return (bool(user.get('id')) and claim.get('customer_id') == user['id']) or (
-        bool(user.get('email')) and str(claim.get('customer_email', '')).lower() == user['email'].lower())
+    customer_id = claim.get('customer_id')
+    return bool(customer_id and user.get('id') and str(customer_id) == str(user['id']))
 
 @router.get("", response_model=List[ClaimResponse])
 def get_claims(status: Optional[str] = Query(None, description="Filter by claim status"), current_user: Dict[str, Any] = Depends(get_current_user)):

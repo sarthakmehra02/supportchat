@@ -476,9 +476,10 @@ class DatabaseManager:
                 # Map to initial_schema columns. Only persist claims when the
                 # required relational UUIDs can be resolved; synthetic test
                 # records remain in the local compatibility store.
-                order_rec = self.get_order(claim_data.get("order_id")) if claim_data.get("order_id") else None
+                customer_id = claim_data.get("customer_uuid") or claim_data.get("customer_id")
+                order_rec = self.get_order(claim_data.get("order_id"), customer_id=customer_id) if claim_data.get("order_id") else None
                 order_item_id = claim_data.get("order_item_id") or (order_rec or {}).get("order_item_id")
-                customer_id = claim_data.get("customer_uuid") or (order_rec or {}).get("customer_id") or claim_data.get("customer_id")
+                customer_id = customer_id or (order_rec or {}).get("customer_id")
                 if not (self._is_valid_uuid(str(order_item_id or "")) and self._is_valid_uuid(str(customer_id or ""))):
                     return claim_data
 
@@ -519,6 +520,7 @@ class DatabaseManager:
                             self.client.table("claims")
                             .select("*")
                             .eq("order_item_id", order_item_id)
+                            .eq("customer_id", customer_id)
                             .in_("status", ["draft", "in_review", "awaiting_customer"])
                             .limit(1)
                             .execute()
@@ -604,7 +606,7 @@ class DatabaseManager:
 
         return existing
 
-    def get_order(self, order_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    def get_order(self, order_id: Optional[str], *, customer_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Lookup order by order number or ID."""
         if not order_id or not str(order_id).strip():
             return None
@@ -614,8 +616,10 @@ class DatabaseManager:
             try:
                 query = self.client.table("orders").select("*, order_items(*, products(*))")
                 query = query.eq('id' if self._is_valid_uuid(clean_id) else 'order_number', clean_id)
+                if customer_id is not None:
+                    query = query.eq('customer_id', customer_id)
                 res = query.single().execute()
-                if res.data:
+                if res.data and (customer_id is None or str(res.data.get('customer_id')) == str(customer_id)):
                     items = res.data.get("order_items", [])
                     first_prod = items[0].get("products", {}) if items else {}
                     return {
@@ -632,6 +636,9 @@ class DatabaseManager:
                     }
             except Exception:
                 pass
+
+        if customer_id is not None:
+            return None
 
         # 2. Known seed orders catalog mapping with dynamic relative dates
         from datetime import datetime as dt, timezone as tz, timedelta as td

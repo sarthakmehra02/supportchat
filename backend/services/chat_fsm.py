@@ -31,6 +31,12 @@ def closed_claim_status(state: Dict[str, Any]) -> Optional[str]:
     return status if status in CLOSED_CLAIM_STATUSES else None
 
 
+def get_session_order(state: Dict[str, Any], order_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    customer_id = state.get('customer_id')
+    scope = customer_id if state.get('enforce_order_owner') or db_manager._is_valid_uuid(str(customer_id)) else None
+    return db_manager.get_order(order_id or state.get('order_id'), customer_id=scope)
+
+
 def _issue_evidence_request(damage_code: str, defect_description: str = "") -> str:
     description = (defect_description or "").casefold()
     if damage_code == "FOOD_CONTAMINATION":
@@ -100,7 +106,9 @@ class ChatFSM:
         order_id: Optional[str] = None,
         product_name: Optional[str] = None,
         order_amount: Optional[float] = None,
-        reset: bool = False
+        reset: bool = False,
+        verified_order: Optional[Dict[str, Any]] = None,
+        enforce_order_owner: bool = False,
     ) -> Dict[str, Any]:
         """
         Initializes or resumes a chat session. If order_id has an existing claim
@@ -117,7 +125,7 @@ class ChatFSM:
         bound_amount = order_amount or 0.0
 
         if order_id:
-            order_info = db_manager.get_order(order_id)
+            order_info = verified_order if enforce_order_owner else db_manager.get_order(order_id)
             if order_info:
                 initial_order = order_info["order_id"]
                 bound_product = order_info["product_name"]
@@ -143,7 +151,7 @@ class ChatFSM:
                     # can move a newly started pre-bound session straight to
                     # ESCALATED/RESOLUTION and skip the FSM entirely.
                     claim_customer = str(c.get("customer_id") or "").strip()
-                    same_customer = not claim_customer or claim_customer == str(cid).strip()
+                    same_customer = claim_customer == str(cid).strip() or (not enforce_order_owner and not claim_customer)
                     if c_oid and c_oid == clean_target_oid and same_customer:
                         matching_claim = c
                         break
@@ -170,6 +178,7 @@ class ChatFSM:
                         "session_id": sess_id,
                         "customer_id": matching_claim.get("customer_id") or cid,
                         "customer_email": matching_claim.get("customer_email") or email,
+                        "enforce_order_owner": enforce_order_owner,
                         "current_state": curr_st,
                         "mode": curr_mode,
                         "order_id": matching_claim.get("order_id") or initial_order,
@@ -206,6 +215,7 @@ class ChatFSM:
             "session_id": session_id,
             "customer_id": cid,
             "customer_email": email,
+            "enforce_order_owner": enforce_order_owner,
             "current_state": initial_state,
             "mode": "bot",  # "bot" or "human"
             "order_id": initial_order,
@@ -264,7 +274,7 @@ class ChatFSM:
         if state.get("mode") == "human":
             # Ensure claim exists in DB so it immediately appears in Agent and Customer portals
             if not state.get("claim_id"):
-                order_rec = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+                order_rec = get_session_order(state)
                 resolved_product = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Sony WH-1000XM5 Wireless Headphones")
                 resolved_amount = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 29990.0))
                 claim_rec = db_manager.create_claim({
@@ -334,7 +344,7 @@ class ChatFSM:
 
             # Immediately create or link Claim in DB so it appears in the Agent queue
             if not state.get("claim_id"):
-                order_rec = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+                order_rec = get_session_order(state)
                 resolved_product = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item")
                 resolved_amount = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 0.0))
                 claim_rec = db_manager.create_claim({
@@ -379,7 +389,7 @@ class ChatFSM:
                     order_id = clean if clean.startswith("ORD-") else f"ORD-{clean}"
 
             if order_id:
-                order = db_manager.get_order(order_id)
+                order = get_session_order(state, order_id)
                 if order:
                     state["order_id"] = order["order_id"]
                     state["product_name"] = order["product_name"]
@@ -446,7 +456,7 @@ class ChatFSM:
                 )
 
                 # Persist claim in database immediately so it shows in Customer Claims & Agent Portal
-                order_rec = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+                order_rec = get_session_order(state)
                 resolved_product = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item")
                 resolved_amount = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 0.0))
                 cid = state.get("customer_id") or "cust_101"
@@ -540,7 +550,7 @@ class ChatFSM:
             state["image_urls"] = final_urls
         state["current_state"] = "VERIFYING"
 
-        order_info = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+        order_info = get_session_order(state)
         cat = order_info.get("product_category", "") if order_info else ""
         sku = order_info.get("sku") if order_info else None
         amt = float(order_info.get("amount", 14999.0)) if order_info and order_info.get("amount") else float(state.get("order_amount", 14999.0))
@@ -694,7 +704,7 @@ class ChatFSM:
         state["current_state"] = "VERIFYING"
 
         # 1. Evaluate Multi-Video Decision Matrix Pipeline
-        order_info = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+        order_info = get_session_order(state)
         cat = order_info.get("product_category", "") if order_info else ""
         raw_amt = (order_info.get("amount") if order_info else None) or state.get("order_amount")
         try:

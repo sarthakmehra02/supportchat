@@ -13,7 +13,7 @@ from backend.models.session import (
     HandoverRequest
 )
 from backend.services.redis_service import session_store
-from backend.services.chat_fsm import chat_fsm, closed_claim_status
+from backend.services.chat_fsm import chat_fsm, closed_claim_status, get_session_order
 from backend.services.llm_service import llm_service
 from backend.db.supabase_client import db_manager
 from backend.services.evidence_storage import evidence_storage
@@ -63,13 +63,21 @@ def start_chat(payload: StartSessionRequest, user: Dict[str, Any] = Depends(get_
     Starts or restarts a chat session with the FSM.
     Supports pre-binding an order or item.
     """
+    is_dev = settings.ALLOW_DEV_AUTH and str(user.get("id", "")).startswith("dev_")
+    verified_order = None
+    if payload.order_id and not is_dev:
+        verified_order = db_manager.get_order(payload.order_id, customer_id=user["id"])
+        if not verified_order:
+            raise HTTPException(status_code=404, detail="Order not found")
     session_data = chat_fsm.start_session(
-        customer_id=payload.customer_id if str(user.get("id", "")).startswith("dev_") else user["id"],
-        customer_email=payload.customer_email if str(user.get("id", "")).startswith("dev_") else user.get("email"),
+        customer_id=payload.customer_id if is_dev else user["id"],
+        customer_email=payload.customer_email if is_dev else user.get("email"),
         order_id=payload.order_id,
         product_name=payload.product_name,
         order_amount=payload.order_amount,
-        reset=bool(payload.reset)
+        reset=bool(payload.reset),
+        verified_order=verified_order,
+        enforce_order_owner=not is_dev,
     )
 
     first_msg = session_data["messages"][-1]["text"] if session_data["messages"] else "Hello! How can I assist you?"
@@ -443,7 +451,7 @@ def escalate_to_human(payload: HandoverRequest, user: Dict[str, Any] = Depends(g
 
     # Ensure claim exists in DB so it appears in agent queue
     if not state.get("claim_id"):
-        order_rec = db_manager.get_order(state.get("order_id", "")) if state.get("order_id") else None
+        order_rec = get_session_order(state)
         resolved_prod = state.get("product_name") or (order_rec.get("product_name") if order_rec else "Purchased Item")
         resolved_amt = float(state.get("order_amount") or (order_rec.get("amount") if order_rec else 0.0))
         claim_rec = db_manager.create_claim({

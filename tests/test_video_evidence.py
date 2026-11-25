@@ -298,6 +298,12 @@ class TestVideoEvidenceSuite(unittest.TestCase):
         from backend.routers.chat import start_chat, send_message, upload_video
         from backend.models.session import StartSessionRequest, SendMessageRequest
         from backend.routers.agent import get_claim_chat_context
+        from unittest.mock import patch
+
+        get_order = db_manager.get_order
+        fixture_order = {**get_order('ORD-VID-002'), 'customer_id': 'cust_vid_02'}
+        self.enterContext(patch.object(db_manager, 'get_order', side_effect=lambda order_id, **kwargs:
+            fixture_order if order_id == 'ORD-VID-002' else get_order(order_id, **kwargs)))
 
         start_res = start_chat(StartSessionRequest(
             customer_id="cust_vid_02",

@@ -233,6 +233,7 @@ def get_order_detail(order_id: str, current_user: Dict[str, Any] = Depends(get_c
     """Retrieve detailed order information with item claim eligibility."""
     user_id = current_user.get("id")
     email = current_user.get("email", "")
+    is_staff = current_user.get("role") in {"agent", "admin"}
 
     policies = db_manager.get_policies()
     raw_window = policies.get("max_refund_days") or policies.get("refund_window_days") or 30
@@ -240,9 +241,12 @@ def get_order_detail(order_id: str, current_user: Dict[str, Any] = Depends(get_c
 
     if db_manager.client:
         try:
-            res = db_manager.client.table("orders").select("*, order_items(*, products(*, product_images(*)))").eq("id", order_id).single().execute()
-            if res.data:
-                return annotate_claim_eligibility(res.data, window_days)
+            query = db_manager.client.table("orders").select("*, order_items(*, products(*, product_images(*)))").eq("id", order_id)
+            if not is_staff:
+                query = query.eq("customer_id", user_id)
+            row = query.single().execute().data
+            if row and (is_staff or (user_id and str(row.get("customer_id")) == str(user_id))):
+                return annotate_claim_eligibility(row, window_days)
         except Exception:
             pass
 
